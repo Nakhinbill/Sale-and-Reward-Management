@@ -249,6 +249,8 @@ tr.clickable:hover td { background: #faf6ee; }
 .signin-card { width: 100%; max-width: 400px; padding: 24px; }
 .signin-card h1 { font-size: 1.8rem; margin-top: 4px; }
 .brand-mark { font-size: 2.4rem; }
+.signin-switch { margin-top: 14px; text-align: center; font-size: 0.95rem; }
+.link-btn { background: none; border: 0; padding: 4px 2px; font: inherit; font-weight: 700; color: var(--ink); text-decoration: underline; cursor: pointer; }
 .mock-badge { margin-top: 12px; display: inline-block; background: #fff4d9; color: #6b4a00; border: 1px dashed var(--gold-deep); font-weight: 700; font-size: 0.78rem; padding: 2px 8px; border-radius: 6px; }
 
 /* ---------------------------------------------------------------- draw overlay */
