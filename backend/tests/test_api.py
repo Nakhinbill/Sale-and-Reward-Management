@@ -276,3 +276,24 @@ def test_organizer_can_reset_draws(client, auth, users, campaign):
     sale(client, auth, cid, "emp_a", "100")  # sales reopened
     again = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org).json()["draw"]
     assert again["id"] != first["id"]
+
+
+def test_organizer_can_take_people_out_of_the_wheel(client, auth, users, campaign):
+    cid = campaign({"emp_a": ["25000"], "emp_b": ["43000"]})
+    org = auth("organizer")
+    path = f"/api/campaigns/{cid}/excluded/{users['emp_b']['id']}"
+    assert client.put(path, json={"excluded": True}, headers=auth("emp_a")).status_code == 403
+    r = client.put(path, json={"excluded": True}, headers=org)
+    assert r.status_code == 200, r.text
+    assert r.json()["live"]["excluded_count"] == 1 and r.json()["live"]["next"]["remaining_eligible"] == 1
+    elig = client.get(f"/api/campaigns/{cid}/eligible", headers=org).json()
+    assert [e["user_id"] for e in elig["eligible"]] == [users["emp_a"]["id"]] and elig["total_tickets"] == 1
+    assert [e["user_id"] for e in elig["excluded"]] == [users["emp_b"]["id"]]
+    d = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org).json()["draw"]
+    assert d["winner_id"] == users["emp_a"]["id"] and len(d["pool"]) == 1
+    time.sleep(5.2)
+    assert live(client, auth, cid)["next"]["state"] == "all_won"
+    client.put(path, json={"excluded": False}, headers=org)
+    assert live(client, auth, cid)["next"]["state"] == "ready"
+    r = client.put(f"/api/campaigns/{cid}/excluded/{users['outsider']['id']}", json={"excluded": True}, headers=org)
+    assert r.status_code == 404

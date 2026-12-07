@@ -12,7 +12,7 @@ type LiveValue = {
   live: Live | null;
   draws: Draw[];
   connection: "ok" | "reconnecting";
-  /** Changes whenever sales, roster, freeze or draws change: pages refetch on it. */
+  /** Changes whenever sales, roster, freeze, draws or exclusions change: pages refetch on it. */
   version: string;
   refresh: () => void;
   announce: (draw: Draw, live?: Live) => void;
@@ -92,7 +92,9 @@ export function LiveProvider({ cid, children }: { cid: string; children: ReactNo
     return [...byId.values()].sort((a, b) => a.prize_no - b.prize_no);
   }, [live, announced]);
 
-  const version = live ? `${live.sales_count}|${live.member_count}|${live.frozen_at}|${live.draws.length}` : "";
+  const version = live
+    ? `${live.sales_count}|${live.member_count}|${live.frozen_at}|${live.draws.length}|${live.excluded_count}|${live.next.remaining_eligible}`
+    : "";
 
   const value = useMemo<LiveValue>(
     () => ({ live, draws, connection, version, refresh: () => void tick(), announce, adopt: accept, replay: setReplayId, replayId }),

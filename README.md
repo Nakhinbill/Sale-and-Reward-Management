@@ -6,7 +6,9 @@ Postgres.
 
 **Contract:** [db/001_lucky_draw_fresh.sql](db/001_lucky_draw_fresh.sql) (kept byte-for-byte as supplied).
 Every write goes through its four functions (`new_campaign`, `set_member`, `record_sale`, `spin`), plus
-`reset_draws` from the add-on [db/002_reset_draws.sql](db/002_reset_draws.sql). Ticket
+`reset_draws` from the add-on [db/002_reset_draws.sql](db/002_reset_draws.sql) and `set_excluded` from
+[db/003_draw_exclusions.sql](db/003_draw_exclusions.sql) (which also replaces `spin` so excluded people
+are not in the pool). Ticket
 counts, ranks, bonus status, winners and prize values all come from the database.
 
 | Rule (from the SQL) | |
@@ -52,7 +54,8 @@ Use a separate **test** project first. Don't run this against a project that has
 migrations. The script aborts if a `lucky_draw` schema already exists.
 
 1. **SQL Editor** (as project owner): paste and run `db/001_lucky_draw_fresh.sql` once, then
-   `db/002_reset_draws.sql` (also run 002 on an existing project to enable draw resets).
+   `db/002_reset_draws.sql`, then `db/003_draw_exclusions.sql`. On an existing project run whichever of
+   002/003 you haven't run yet. The API refuses to start without 003.
 2. **Authentication → Users → Add user**: create the organizer and each employee with email + password,
    and tick *Auto Confirm User*. Copy each user's **UID**. Optionally disable *Allow new users to sign up*
    (Authentication → Sign In / Providers), because accounts are provisioned here.
@@ -142,4 +145,5 @@ site URL under Authentication → URL Configuration.
   - Dismissals are stored per account + campaign + draw ID. The organizer's button response and the poll merge by draw ID, so a draw is never shown twice.
 - **Spin button**: sends the prize number shown on screen (also on retry). Before the first spin it requires a one-line confirmation that sales close. It is disabled until the previous reveal ends, and stays disabled with a Thai explanation when nobody qualifies (campaign stays open), when everyone eligible has won, when the bonus is locked, or when all prizes are drawn.
 - **Reset draws** (organizer, จัดการ › จับรางวัล › รีเซ็ตการจับรางวัล, with a confirmation): deletes every saved draw of the campaign and reopens it, returning to the state before the first spin. Everyone with tickets is eligible again, the next spin is prize 1, and sales/roster stay open until that spin freezes them again. Refused while a wheel is still revealing; repeating it is harmless. API: `POST /api/campaigns/{id}/draws/reset`.
+- **Who joins the wheel** (organizer, in the eligible list): **✕** takes a person out of the wheel; **นำกลับเข้าวงล้อ** puts them back. It works at any time, including after sales close, and applies to the next spins only (a saved draw keeps its pool). Exclusions are kept across a draw reset. API: `PUT /api/campaigns/{id}/excluded/{user_id}` with `{"excluded": true|false}`.
 - **Receipts** can't be edited or deleted (MVP).

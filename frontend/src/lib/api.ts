@@ -61,7 +61,13 @@ export const api = {
   mySales: (cid: string) => request<{ receipts: Receipt[] }>(`${c(cid)}/sales/mine`),
   standings: (cid: string) => request<Standings>(`${c(cid)}/standings`),
   live: (cid: string) => request<Live>(`${c(cid)}/live`, { timeoutMs: 8000 }),
-  eligible: (cid: string) => request<{ eligible: Eligible[]; total_tickets: number }>(`${c(cid)}/eligible`),
+  eligible: (cid: string) =>
+    request<{ eligible: Eligible[]; total_tickets: number; excluded: Eligible[] }>(`${c(cid)}/eligible`),
+  setExcluded: (cid: string, userId: string, excluded: boolean) =>
+    request<{ user_id: string; excluded: boolean; live: Live }>(`${c(cid)}/excluded/${encodeURIComponent(userId)}`, {
+      method: "PUT",
+      body: { excluded },
+    }),
   spin: (cid: string, prize_no: number) =>
     request<{ draw: Draw; live: Live }>(`${c(cid)}/spin`, { method: "POST", body: { prize_no } }),
   resetDraws: (cid: string) => request<{ cleared: number; live: Live }>(`${c(cid)}/draws/reset`, { method: "POST" }),

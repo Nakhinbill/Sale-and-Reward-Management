@@ -337,3 +337,57 @@ def test_browser_roles_cannot_reset(cluster):
                 "select has_function_privilege(%(r)s,'lucky_draw.reset_draws(uuid,uuid)','execute') as v", {"r": role}
             ).fetchone()
             assert r == (False,), role
+
+
+# ------------------------------------------------------------------ exclusions (db/003_draw_exclusions.sql)
+def exclude(db, cid, key, take_out=True, actor=None):
+    db.one("select lucky_draw.set_excluded(%s,%s,%s,%s)", (actor or db.org, cid, db.users[key]["uuid"], take_out))
+
+
+def test_excluded_member_is_left_out_of_spin_pool(db, users):
+    cid = db.campaign({"emp_a": ["25000"], "emp_b": ["43000"], "emp_c": ["61000"]})
+    exclude(db, cid, "emp_b")
+    exclude(db, cid, "emp_b")  # repeat is a no-op
+    exclude(db, cid, "emp_c")
+    exclude(db, cid, "emp_c", False)  # back in
+    d = db.spin(cid, 1)
+    pool = {p["user_id"] for p in d["pool"]}
+    assert pool == {users["emp_a"]["id"], users["emp_c"]["id"]}
+    assert d["winner_id"] != users["emp_b"]["uuid"]
+
+
+def test_excluding_everyone_keeps_campaign_open_and_survives_reset(db):
+    cid = db.campaign({"emp_a": ["25000"]})
+    exclude(db, cid, "emp_a")
+    with raises_db("No eligible employees remain"):
+        db.spin(cid, 1)
+    assert db.frozen_at(cid) is None
+    exclude(db, cid, "emp_a", False)
+    db.spin(cid, 1)
+    exclude(db, cid, "emp_a")  # allowed after sales close
+    time.sleep(5.2)
+    db.one("select lucky_draw.reset_draws(%s,%s)", (db.org, cid))
+    with raises_db("No eligible employees remain"):
+        db.spin(cid, 1)
+
+
+def test_set_excluded_requires_organizer_and_member(db, users):
+    cid = db.campaign({"emp_a": ["30000"]})
+    with raises_db("Organizer required"):
+        exclude(db, cid, "emp_a", actor=users["emp_a"]["uuid"])
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        exclude(db, cid, "outsider")
+
+
+def test_backend_and_browser_cannot_write_exclusions_directly(db, cluster, users):
+    cid = db.campaign({"emp_a": []})
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        db.one("insert into lucky_draw.excluded(campaign_id,user_id) values (%s,%s)", (cid, users["emp_a"]["uuid"]))
+    with psycopg.connect(cluster.dsn(), autocommit=True) as conn:
+        for role in ("anon", "authenticated", "public"):
+            r = conn.execute(
+                """select has_function_privilege(%(r)s,'lucky_draw.set_excluded(uuid,uuid,uuid,boolean)','execute'),
+                          has_table_privilege(%(r)s,'lucky_draw.excluded','select')""",
+                {"r": role},
+            ).fetchone()
+            assert r == (False, False), role

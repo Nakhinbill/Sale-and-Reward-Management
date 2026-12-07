@@ -1,7 +1,7 @@
 """FastAPI app for the Thai sales lucky draw.
 
-Contract: db/001_lucky_draw_fresh.sql + db/002_reset_draws.sql. Writes go only through
-lucky_draw.new_campaign / set_member / record_sale / spin / reset_draws; reads use the lucky_draw tables and views. Every campaign route checks that the
+Contract: db/001_lucky_draw_fresh.sql + db/002_reset_draws.sql + db/003_draw_exclusions.sql. Writes go
+only through lucky_draw.new_campaign / set_member / record_sale / spin / reset_draws / set_excluded; reads use the lucky_draw tables and views. Every campaign route checks that the
 verified caller is enrolled in the campaign or is an organizer.
 """
 
@@ -61,6 +61,10 @@ class SpinIn(Body):
     prize_no: int = Field(ge=1, le=3)
 
 
+class ExcludedIn(Body):
+    excluded: bool
+
+
 # --------------------------------------------------------------------------- serialization
 def iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
@@ -113,7 +117,17 @@ ELIGIBLE_SQL = """
     where s.campaign_id = %(c)s and s.tickets > 0
       and not exists (select 1 from lucky_draw.draws d
                       where d.campaign_id = s.campaign_id and d.winner_id = s.user_id)
+      and not exists (select 1 from lucky_draw.excluded x
+                      where x.campaign_id = s.campaign_id and x.user_id = s.user_id)
     order by s.user_id
+"""
+
+EXCLUDED_SQL = """
+    select s.user_id, s.display_name, s.team, s.tickets
+    from lucky_draw.excluded x
+    join lucky_draw.standings s on s.campaign_id = x.campaign_id and s.user_id = x.user_id
+    where x.campaign_id = %(c)s
+    order by s.team, s.display_name, s.user_id
 """
 
 
@@ -416,7 +430,8 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
             """
             select clock_timestamp() as server_time, c.frozen_at, p.bonus_unlocked,
                    (select count(*) from lucky_draw.sales s where s.campaign_id = c.id) as sales_count,
-                   (select count(*) from lucky_draw.members m where m.campaign_id = c.id) as member_count
+                   (select count(*) from lucky_draw.members m where m.campaign_id = c.id) as member_count,
+                   (select count(*) from lucky_draw.excluded x where x.campaign_id = c.id) as excluded_count
             from lucky_draw.campaigns c join lucky_draw.progress p on p.campaign_id = c.id
             where c.id = %(c)s
             """,
@@ -431,6 +446,7 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
             "bonus_unlocked": head["bonus_unlocked"],
             "sales_count": int(head["sales_count"]),
             "member_count": int(head["member_count"]),
+            "excluded_count": int(head["excluded_count"]),
             "draws": [draw_out(d) for d in draws],
             "next": next_action(head["server_time"], head["bonus_unlocked"], draws, remaining),
         }
@@ -447,16 +463,34 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
     def eligible(campaign_id: uuid.UUID, actor: uuid.UUID = Depends(actor_id)):
         def q(conn):
             access(conn, actor, campaign_id, "organizer")
-            return conn.execute(ELIGIBLE_SQL, {"c": campaign_id}).fetchall()
+            return (conn.execute(ELIGIBLE_SQL, {"c": campaign_id}).fetchall(),
+                    conn.execute(EXCLUDED_SQL, {"c": campaign_id}).fetchall())
 
-        rows = run(q)
+        def person(r: dict) -> dict:
+            return {"user_id": str(r["user_id"]), "display_name": r["display_name"], "team": r["team"],
+                    "tickets": int(r["tickets"])}
+
+        rows, excluded = run(q)
         return {
-            "eligible": [
-                {"user_id": str(r["user_id"]), "display_name": r["display_name"], "team": r["team"], "tickets": int(r["tickets"])}
-                for r in rows
-            ],
+            "eligible": [person(r) for r in rows],
             "total_tickets": sum(int(r["tickets"]) for r in rows),
+            "excluded": [person(r) for r in excluded],
         }
+
+    @app.put("/api/campaigns/{campaign_id}/excluded/{employee_id}")
+    def set_excluded(campaign_id: uuid.UUID, employee_id: uuid.UUID, body: ExcludedIn,
+                     actor: uuid.UUID = Depends(actor_id)):
+        """Take a member out of (excluded=true) or back into (false) future spins. Idempotent."""
+
+        def q(conn):
+            access(conn, actor, campaign_id, "organizer")
+            conn.execute(
+                "select lucky_draw.set_excluded(%(a)s::uuid, %(c)s::uuid, %(e)s::uuid, %(x)s::boolean)",
+                {"a": actor, "c": campaign_id, "e": employee_id, "x": body.excluded},
+            )
+            return live_state(conn, campaign_id)
+
+        return {"user_id": str(employee_id), "excluded": body.excluded, "live": run(q)}
 
     @app.post("/api/campaigns/{campaign_id}/spin")
     def spin(campaign_id: uuid.UUID, body: SpinIn, actor: uuid.UUID = Depends(actor_id)):

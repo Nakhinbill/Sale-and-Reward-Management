@@ -224,6 +224,13 @@ tr.clickable:hover td { background: #faf6ee; }
 .confirm .btn-xl { width: auto; flex: 1 1 200px; }
 .reset-draws { margin-top: 16px; padding-top: 12px; border-top: 1px dashed #e3e3e3; text-align: center; }
 .reset-draws .confirm { text-align: left; }
+.btn-x { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line); background: #fff; color: var(--red); font-size: 0.95rem; line-height: 1; cursor: pointer; }
+.btn-x:hover:not(:disabled) { background: var(--red-track); border-color: var(--red); }
+.btn-x:disabled { opacity: 0.5; cursor: default; }
+.excluded { margin-top: 12px; }
+.excluded-list { list-style: none; margin: 0; padding: 0; }
+.excluded-list li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); opacity: 0.85; }
+.excluded-list .who-name { text-decoration: line-through; }
 .roster-form { margin-top: 6px; }
 .roster-form .btn { margin-top: 12px; }
 .uid-box { background: #f3eee4; border-radius: 10px; padding: 10px; margin: 10px 0; overflow-wrap: anywhere; }
