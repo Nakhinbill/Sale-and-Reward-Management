@@ -75,6 +75,7 @@ def create_app(issuer: Issuer, ttl: int = 3600):
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     by_email = {u["email"]: u for u in USERS["users"]}
     by_id = {u["id"]: u for u in USERS["users"]}
+    passwords = {u["id"]: USERS["password"] for u in USERS["users"]}
     refresh: dict[str, str] = {}
 
     def user_json(u: dict) -> dict:
@@ -106,7 +107,7 @@ def create_app(issuer: Issuer, ttl: int = 3600):
         body = await request.json()
         if grant_type == "password":
             u = by_email.get(str(body.get("email", "")).lower())
-            if not u or body.get("password") != USERS["password"]:
+            if not u or body.get("password") != passwords[u["id"]]:
                 return fail(400, "invalid_credentials", "Invalid login credentials")
             return session(u)
         if grant_type == "refresh_token":
@@ -115,6 +116,24 @@ def create_app(issuer: Issuer, ttl: int = 3600):
                 return fail(400, "refresh_token_not_found", "Invalid Refresh Token: Refresh Token Not Found")
             return session(by_id[uid])
         return fail(400, "unsupported_grant_type", "unsupported grant type")
+
+    @app.post("/auth/v1/signup")
+    async def signup(request: Request):
+        # Auto-confirmed and in memory only: these accounts vanish when the mock restarts, and they are NOT
+        # in the local database's auth.users, so they can sign in but can't be added to a campaign.
+        body = await request.json()
+        email = str(body.get("email", "")).strip().lower()
+        password = str(body.get("password", ""))
+        if "@" not in email:
+            return fail(400, "email_address_invalid", "Email address is invalid")
+        if len(password) < 6:
+            return fail(422, "weak_password", "Password should be at least 6 characters.")
+        if email in by_email:
+            return fail(422, "user_already_exists", "User already registered")
+        u = {"id": str(uuid.uuid4()), "email": email}
+        by_email[email] = by_id[u["id"]] = u
+        passwords[u["id"]] = password
+        return session(u)
 
     @app.get("/auth/v1/user")
     def user(request: Request):

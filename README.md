@@ -56,9 +56,12 @@ migrations. The script aborts if a `lucky_draw` schema already exists.
 1. **SQL Editor** (as project owner): paste and run `db/001_lucky_draw_fresh.sql` once, then
    `db/002_reset_draws.sql`, then `db/003_draw_exclusions.sql`. On an existing project run whichever of
    002/003 you haven't run yet. The API refuses to start without 003.
-2. **Authentication → Users → Add user**: create the organizer and each employee with email + password,
-   and tick *Auto Confirm User*. Copy each user's **UID**. Optionally disable *Allow new users to sign up*
-   (Authentication → Sign In / Providers), because accounts are provisioned here.
+2. **Authentication → Users → Add user**: create the organizer with email + password and tick *Auto
+   Confirm User*. Copy the **UID**. Employees can either be added here the same way, or create their own
+   account from the sign-in screen (**สร้างบัญชีใหม่**). Self sign-up needs *Allow new users to sign up*
+   to be on (Authentication → Sign In / Providers). If you turn it off, the screen tells people to ask the
+   organizer for an account. If *Confirm email* is on, new users get a confirmation link first. Add the
+   site URL under Authentication → URL Configuration, so the link leads back to the app.
 3. **SQL Editor**: run the bootstrap from the end of the contract with real values:
    ```sql
    insert into lucky_draw.organizers(user_id) values ('<organizer-auth-uuid>');
@@ -93,6 +96,8 @@ Fictional accounts are in [dev/fictional_users.json](dev/fictional_users.json) (
 `thanapon@`, `piyanuch@`, `somsak@lucky.test`. Non-member: `outsider@lucky.test`.
 `localstack.py stop` / `start` stops and restarts the cluster.
 The mock Auth server is a test double: the sign-in screen shows a **MOCK AUTH (local)** badge. Never deploy it.
+Accounts created with **สร้างบัญชีใหม่** against the mock are auto-confirmed but kept in memory only (lost
+on restart). They aren't in the local `auth.users`, so they can't be added to a campaign.
 
 ### B. Against a real (test) Supabase project
 

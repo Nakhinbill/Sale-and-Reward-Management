@@ -48,32 +48,121 @@ function Centered({ children }: { children: React.ReactNode }) {
   return <div className="centered">{children}</div>;
 }
 
+const MIN_PASSWORD = 6; // Supabase Auth's default minimum
+
+/** Thai message for a failed sign-up, keyed on Supabase Auth's error codes. */
+function signUpErrorText(err: { code?: string; message: string; status?: number }): string {
+  switch (err.code) {
+    case "signup_disabled":
+    case "email_provider_disabled":
+      return "ระบบปิดการสมัครด้วยตนเอง กรุณาติดต่อผู้จัดกิจกรรมเพื่อขอบัญชี";
+    case "user_already_exists":
+    case "email_exists":
+      return "อีเมลนี้มีบัญชีอยู่แล้ว กรุณาเข้าสู่ระบบ";
+    case "weak_password":
+      return "รหัสผ่านไม่ปลอดภัยพอ กรุณาตั้งรหัสผ่านที่ยาวและเดายากขึ้น";
+    case "email_address_invalid":
+      return "อีเมลไม่ถูกต้อง";
+    case "over_email_send_rate_limit":
+    case "over_request_rate_limit":
+      return "มีการสมัครบ่อยเกินไป กรุณารอสักครู่แล้วลองใหม่";
+  }
+  return "สมัครสมาชิกไม่สำเร็จ กรุณาลองใหม่";
+}
+
 function SignIn() {
+  const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const signingUp = mode === "signup";
+
+  const switchMode = (next: "signin" | "signup") => {
+    setMode(next);
+    setError(null);
+    setNotice(null);
+    setPassword("");
+    setConfirm("");
+  };
+
+  const signIn = async () => {
+    const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (!err) return;
+    if (err.code === "email_not_confirmed") setError("กรุณายืนยันอีเมลจากลิงก์ที่ส่งไปก่อนเข้าสู่ระบบ");
+    else setError(err.message.includes("Invalid login") ? "อีเมลหรือรหัสผ่านไม่ถูกต้อง" : "เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่");
+  };
+
+  const signUp = async () => {
+    if (password.length < MIN_PASSWORD) return setError(`รหัสผ่านต้องมีอย่างน้อย ${MIN_PASSWORD} ตัวอักษร`);
+    if (password !== confirm) return setError("รหัสผ่านทั้งสองช่องไม่ตรงกัน");
+    const { data, error: err } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: { emailRedirectTo: window.location.origin + window.location.pathname },
+    });
+    if (err) return setError(signUpErrorText(err));
+    // With a session the user is signed in straight away (onAuthStateChange takes over). Without one the
+    // project requires email confirmation. Supabase answers the same way for an already-registered
+    // address, so this message deliberately doesn't say whether the account is new.
+    if (!data.session) {
+      setMode("signin");
+      setPassword("");
+      setConfirm("");
+      setNotice("ส่งลิงก์ยืนยันไปที่อีเมลของคุณแล้ว กดยืนยันจากอีเมล แล้วกลับมาเข้าสู่ระบบที่นี่");
+    }
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-    if (err) setError(err.message.includes("Invalid login") ? "อีเมลหรือรหัสผ่านไม่ถูกต้อง" : "เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่");
-    setBusy(false);
+    setNotice(null);
+    try {
+      await (signingUp ? signUp() : signIn());
+    } catch {
+      setError(signingUp ? "สมัครสมาชิกไม่สำเร็จ กรุณาลองใหม่" : "เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่");
+    } finally {
+      setBusy(false);
+    }
   };
+
   return (
     <div className="signin">
       <form className="card signin-card" onSubmit={submit}>
         <div className="brand-mark" aria-hidden="true">🎡</div>
-        <h1>ลุ้นโชคยอดขาย</h1>
-        <p className="muted">เข้าสู่ระบบครั้งเดียว แล้วบันทึกยอดขายเพื่อสะสมตั๋วลุ้นรางวัล</p>
+        <h1>{signingUp ? "สร้างบัญชีใหม่" : "ลุ้นโชคยอดขาย"}</h1>
+        <p className="muted">
+          {signingUp
+            ? "สมัครด้วยอีเมลของคุณ จากนั้นส่งรหัสผู้ใช้ให้ผู้จัดกิจกรรมเพื่อเข้าร่วมแคมเปญ"
+            : "เข้าสู่ระบบครั้งเดียว แล้วบันทึกยอดขายเพื่อสะสมตั๋วลุ้นรางวัล"}
+        </p>
+        {notice && <p className="notice" role="status">{notice}</p>}
         <label className="field-label" htmlFor="email">อีเมล</label>
-        <input id="email" className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
+        <input id="email" className="input" type="email" autoComplete={signingUp ? "email" : "username"} value={email}
+          onChange={(e) => setEmail(e.target.value)} required />
         <label className="field-label" htmlFor="password">รหัสผ่าน</label>
-        <input id="password" className="input" type="password" autoComplete="current-password" value={password}
-          onChange={(e) => setPassword(e.target.value)} required />
+        <input id="password" className="input" type="password" autoComplete={signingUp ? "new-password" : "current-password"}
+          minLength={signingUp ? MIN_PASSWORD : undefined} value={password} onChange={(e) => setPassword(e.target.value)} required />
+        {signingUp && (
+          <>
+            <label className="field-label" htmlFor="confirm">ยืนยันรหัสผ่าน</label>
+            <input id="confirm" className="input" type="password" autoComplete="new-password" value={confirm}
+              onChange={(e) => setConfirm(e.target.value)} required />
+          </>
+        )}
         {error && <p className="field-error" role="alert">{error}</p>}
-        <button className="btn btn-primary btn-xl" disabled={busy}>{busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}</button>
+        <button className="btn btn-primary btn-xl" disabled={busy}>
+          {signingUp ? (busy ? "กำลังสร้างบัญชี…" : "สร้างบัญชี") : busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}
+        </button>
+        <p className="signin-switch">
+          {signingUp ? "มีบัญชีอยู่แล้ว?" : "ยังไม่มีบัญชี?"}{" "}
+          <button type="button" className="link-btn" onClick={() => switchMode(signingUp ? "signin" : "signup")}>
+            {signingUp ? "เข้าสู่ระบบ" : "สร้างบัญชีใหม่"}
+          </button>
+        </p>
         {AUTH_MODE_LABEL && <p className="mock-badge">{AUTH_MODE_LABEL}</p>}
       </form>
     </div>
