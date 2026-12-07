@@ -1,0 +1,278 @@
+"""API tests: verified-token identity, access control on every route, exact money, next-action states."""
+
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+
+import jwt
+import pytest
+
+
+@pytest.fixture
+def campaign(client, auth, users):
+    """Create a campaign through the API and enroll the given members."""
+
+    def make(members: dict[str, list[str]] | None = None) -> str:
+        r = client.post("/api/campaigns", json={"title": "แคมเปญทดสอบ API"}, headers=auth("organizer"))
+        assert r.status_code == 201, r.text
+        cid = r.json()["id"]
+        for key, amounts in (members or {}).items():
+            u = users[key]
+            r = client.put(f"/api/campaigns/{cid}/members/{u['id']}", json={"display_name": u["name"], "team": u["team"]},
+                           headers=auth("organizer"))
+            assert r.status_code == 200, r.text
+            for a in amounts:
+                sale(client, auth, cid, key, a)
+        return cid
+
+    return make
+
+
+def sale(client, auth, cid, key, amount, req=None):
+    r = client.post(f"/api/campaigns/{cid}/sales", json={"request_id": str(req or uuid.uuid4()), "amount": amount},
+                    headers=auth(key))
+    assert r.status_code == 200, r.text
+    return r.json()["receipt"]
+
+
+# ------------------------------------------------------------------ authentication
+def test_requires_bearer_token(client, campaign):
+    cid = campaign()
+    assert client.get("/api/me").status_code == 401
+    assert client.get(f"/api/campaigns/{cid}/live").status_code == 401
+    assert client.get("/api/me", headers={"Authorization": "Bearer nonsense"}).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"aud": "anon"}, {"iss": "https://evil.example/auth/v1"}, {"exp": 1_000_000}, {"role": "anon"},
+     {"is_anonymous": True}],
+)
+def test_rejects_wrong_claims(client, issuer, users, overrides):
+    token = issuer.token(users["organizer"]["id"], **overrides)
+    assert client.get("/api/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_rejects_forged_hs256_and_foreign_keys(client, users):
+    claims = {"sub": users["organizer"]["id"], "aud": "authenticated", "role": "authenticated",
+              "iss": "http://mock-auth.invalid/auth/v1", "exp": int(time.time()) + 600}
+    forged = jwt.encode(claims, "guessed-secret", algorithm="HS256")
+    assert client.get("/api/me", headers={"Authorization": f"Bearer {forged}"}).status_code == 401
+    from mock_auth import Issuer
+
+    other = Issuer("http://mock-auth.invalid").token(users["organizer"]["id"])  # right claims, wrong key
+    assert client.get("/api/me", headers={"Authorization": f"Bearer {other}"}).status_code == 401
+
+
+def test_actor_comes_only_from_token(client, auth, users, campaign):
+    cid = campaign({"emp_a": [], "emp_b": []})
+    body = {"request_id": str(uuid.uuid4()), "amount": "100", "actor": users["emp_b"]["id"]}
+    r = client.post(f"/api/campaigns/{cid}/sales", json=body, headers=auth("emp_a"))
+    assert r.status_code == 422  # unknown fields are rejected outright
+    me = client.get("/api/me", headers=auth("emp_a")).json()
+    assert me["user_id"] == users["emp_a"]["id"] and me["is_organizer"] is False
+
+
+# ------------------------------------------------------------------ access control
+def test_unauthorized_roster_receipt_and_draw_access(client, auth, users, campaign):
+    cid = campaign({"emp_a": ["30000"], "emp_b": ["40000"]})
+    out = auth("outsider")
+    for path in ("members", "sales/mine", "standings", "live", "eligible"):
+        r = client.get(f"/api/campaigns/{cid}/{path}", headers=out)
+        assert r.status_code == 403, (path, r.text)
+    # employees cannot read the roster or eligibility list, nor perform organizer actions
+    emp = auth("emp_a")
+    assert client.get(f"/api/campaigns/{cid}/members", headers=emp).status_code == 403
+    assert client.get(f"/api/campaigns/{cid}/eligible", headers=emp).status_code == 403
+    assert client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=emp).status_code == 403
+    assert client.post("/api/campaigns", json={"title": "x"}, headers=emp).status_code == 403
+    r = client.put(f"/api/campaigns/{cid}/members/{users['emp_c']['id']}", json={"display_name": "x", "team": "y"},
+                   headers=emp)
+    assert r.status_code == 403
+    # outsider cannot sell or spin; organizer who is not enrolled cannot sell either
+    assert client.post(f"/api/campaigns/{cid}/sales", json={"request_id": str(uuid.uuid4()), "amount": "1"},
+                       headers=out).status_code == 403
+    assert client.post(f"/api/campaigns/{cid}/sales", json={"request_id": str(uuid.uuid4()), "amount": "1"},
+                       headers=auth("organizer")).status_code == 403
+    assert client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=out).status_code == 403
+    # receipts are always the caller's own
+    mine = client.get(f"/api/campaigns/{cid}/sales/mine", headers=emp).json()["receipts"]
+    assert [r["amount"] for r in mine] == ["30000.00"]
+    # campaign list only shows joined campaigns to employees
+    assert cid not in [c["id"] for c in client.get("/api/me", headers=out).json()["campaigns"]]
+    assert cid in [c["id"] for c in client.get("/api/me", headers=emp).json()["campaigns"]]
+    # unknown campaign ids do not leak existence to non-organizers
+    assert client.get(f"/api/campaigns/{uuid.uuid4()}/live", headers=emp).status_code == 403
+    assert client.get(f"/api/campaigns/{uuid.uuid4()}/live", headers=auth("organizer")).status_code == 404
+
+
+def test_set_member_unknown_auth_account(client, auth, campaign):
+    cid = campaign()
+    r = client.put(f"/api/campaigns/{cid}/members/{uuid.uuid4()}", json={"display_name": "ไม่มีตัวตน", "team": "A"},
+                   headers=auth("organizer"))
+    assert r.status_code == 404 and r.json()["code"] == "unknown_account"
+
+
+# ------------------------------------------------------------------ sales and standings
+def test_sale_flow_43000_two_tickets(client, auth, campaign):
+    cid = campaign({"emp_a": []})
+    r1 = sale(client, auth, cid, "emp_a", "20000")
+    r2 = sale(client, auth, cid, "emp_a", "23,000")
+    assert r1["amount"] == "20000.00" and r2["amount"] == "23000.00" and r1["request_id"] != r2["request_id"]
+    me = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()["me"]
+    assert me == {"total": "43000.00", "tickets": 2, "rank": 1, "next_ticket_at": "61000.00",
+                  "remaining_to_next": "18000.00", "step_progress": 0.0}
+
+
+def test_money_is_exact(client, auth, campaign):
+    cid = campaign({"emp_a": ["0.10", "0.20"], "emp_b": ["24999.99"]})
+    s = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_b")).json()
+    assert s["rows"][0]["total"] == "24999.99" and s["me"]["tickets"] == 0 and s["me"]["remaining_to_next"] == "0.01"
+    assert s["progress"]["total"] == "25000.29"
+    assert [r["total"] for r in s["rows"]] == ["24999.99", "0.30"]
+
+
+@pytest.mark.parametrize("amount", ["0", "0.00", "-5", "1.234", "abc", "1e5", "1000000000000", " ", "NaN"])
+def test_invalid_amounts(client, auth, campaign, amount):
+    cid = campaign({"emp_a": []})
+    r = client.post(f"/api/campaigns/{cid}/sales", json={"request_id": str(uuid.uuid4()), "amount": amount},
+                    headers=auth("emp_a"))
+    assert r.status_code == 422
+
+
+def test_amount_must_be_a_string(client, auth, campaign):
+    cid = campaign({"emp_a": []})
+    r = client.post(f"/api/campaigns/{cid}/sales", json={"request_id": str(uuid.uuid4()), "amount": 100.1},
+                    headers=auth("emp_a"))
+    assert r.status_code == 422
+
+
+def test_ambiguous_retry_reuses_request_id(client, auth, campaign):
+    cid = campaign({"emp_a": []})
+    req = uuid.uuid4()
+    first = sale(client, auth, cid, "emp_a", "1234.50", req)
+    assert sale(client, auth, cid, "emp_a", "1234.50", req) == first
+    r = client.post(f"/api/campaigns/{cid}/sales", json={"request_id": str(req), "amount": "999"}, headers=auth("emp_a"))
+    assert r.status_code == 409 and r.json()["code"] == "request_conflict"
+    assert len(client.get(f"/api/campaigns/{cid}/sales/mine", headers=auth("emp_a")).json()["receipts"]) == 1
+
+
+def test_leaderboard_shared_ranks_and_me(client, auth, campaign):
+    cid = campaign({"emp_a": ["50000"], "emp_b": ["50000"], "emp_c": ["10000"]})
+    rows = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_c")).json()["rows"]
+    assert [r["rank"] for r in rows] == [1, 1, 3]
+    assert [r["is_me"] for r in rows] == [False, False, True]
+
+
+def test_bonus_boolean_from_server(client, auth, campaign):
+    cid = campaign({"emp_a": ["400000"]})
+    p = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()["progress"]
+    assert p == {"total": "400000.00", "target": "400000.00", "bonus_unlocked": False, "ratio": 1.0}
+    sale(client, auth, cid, "emp_a", "0.01")
+    p = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()["progress"]
+    assert p["bonus_unlocked"] is True and p["total"] == "400000.01"
+
+
+# ------------------------------------------------------------------ live state / spin
+def live(client, auth, cid, key="organizer"):
+    r = client.get(f"/api/campaigns/{cid}/live", headers=auth(key))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_no_one_qualifies_keeps_campaign_open(client, auth, campaign):
+    cid = campaign({"emp_a": ["24999.99"]})
+    assert live(client, auth, cid)["next"]["state"] == "no_eligible"
+    r = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=auth("organizer"))
+    assert r.status_code == 409 and r.json()["code"] == "no_eligible"
+    assert live(client, auth, cid)["frozen_at"] is None
+    sale(client, auth, cid, "emp_a", "0.01")
+    assert live(client, auth, cid)["next"] == {"state": "ready", "prize_no": 1, "prize_baht": 500,
+                                                "available_at": None, "remaining_eligible": 1}
+
+
+def test_full_draw_flow_with_all_winners(client, auth, users, campaign):
+    cid = campaign({"emp_a": ["25000"], "emp_b": ["43000"], "emp_c": ["1000"]})  # 2 eligible, bonus locked
+    org = auth("organizer")
+    elig = client.get(f"/api/campaigns/{cid}/eligible", headers=org).json()
+    assert elig["total_tickets"] == 3 and len(elig["eligible"]) == 2
+    r = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org)
+    assert r.status_code == 200
+    d1 = r.json()["draw"]
+    assert d1["prize_baht"] == 500 and d1["winner_name"] in (users["emp_a"]["name"], users["emp_b"]["name"])
+    # employees see the same saved draw; frozen; sales closed
+    for key in ("emp_a", "emp_c"):
+        lv = live(client, auth, cid, key)
+        assert lv["draws"][0] == d1 and lv["frozen_at"] is not None
+        assert lv["next"]["state"] == "revealing" and lv["next"]["prize_no"] == 2
+    r = client.post(f"/api/campaigns/{cid}/sales", json={"request_id": str(uuid.uuid4()), "amount": "1"},
+                    headers=auth("emp_a"))
+    assert r.status_code == 409 and r.json()["code"] == "sales_closed"
+    # retry of the displayed prize (ambiguous response) returns the same draw
+    assert client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org).json()["draw"]["id"] == d1["id"]
+    r = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 2}, headers=org)
+    assert r.status_code == 409 and r.json()["code"] == "spin_running"
+    time.sleep(5.2)
+    assert live(client, auth, cid)["next"]["state"] == "ready"
+    d2 = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 2}, headers=org).json()["draw"]
+    assert d2["prize_baht"] == 300 and d2["winner_id"] != d1["winner_id"]
+    time.sleep(5.2)
+    nxt = live(client, auth, cid)["next"]
+    assert nxt["state"] == "all_won" and nxt["prize_no"] is None and nxt["remaining_eligible"] == 0
+    # roster is locked after freezing
+    r = client.put(f"/api/campaigns/{cid}/members/{users['emp_d']['id']}", json={"display_name": "x", "team": "y"},
+                   headers=org)
+    assert r.status_code == 409 and r.json()["code"] == "campaign_frozen"
+
+
+def test_bonus_locked_state_after_two_prizes(client, auth, campaign):
+    cid = campaign({"emp_a": ["25000"], "emp_b": ["25000"], "emp_c": ["25000"]})
+    org = auth("organizer")
+    client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org)
+    time.sleep(5.2)
+    client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 2}, headers=org)
+    time.sleep(5.2)
+    assert live(client, auth, cid)["next"]["state"] == "bonus_locked"
+    r = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 3}, headers=org)
+    assert r.status_code == 409 and r.json()["code"] == "bonus_locked"
+
+
+def test_simultaneous_api_spin_clicks(client, auth, campaign):
+    cid = campaign({"emp_a": ["25000"], "emp_b": ["43000"]})
+    barrier = threading.Barrier(5)
+    ids, codes = [], []
+
+    def click():
+        barrier.wait()
+        r = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=auth("organizer"))
+        codes.append(r.status_code)
+        ids.append(r.json()["draw"]["id"])
+
+    ts = [threading.Thread(target=click) for _ in range(5)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert codes == [200] * 5 and len(set(ids)) == 1
+    assert len(live(client, auth, cid)["draws"]) == 1
+
+
+def test_organizer_can_reset_draws(client, auth, users, campaign):
+    cid = campaign({"emp_a": ["25000"], "emp_b": ["43000"]})
+    org = auth("organizer")
+    path = f"/api/campaigns/{cid}/draws/reset"
+    assert client.post(path, headers=auth("emp_a")).status_code == 403
+    assert client.post(path, headers=auth("outsider")).status_code == 403
+    first = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org).json()["draw"]
+    r = client.post(path, headers=org)
+    assert r.status_code == 409 and r.json()["code"] == "spin_running"
+    time.sleep(5.2)
+    r = client.post(path, headers=org)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["cleared"] == 1 and body["live"]["draws"] == [] and body["live"]["frozen_at"] is None
+    assert body["live"]["next"]["state"] == "ready" and body["live"]["next"]["prize_no"] == 1
+    assert client.post(path, headers=org).json()["cleared"] == 0  # retry is harmless
+    sale(client, auth, cid, "emp_a", "100")  # sales reopened
+    again = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org).json()["draw"]
+    assert again["id"] != first["id"]

@@ -1,0 +1,18 @@
+# secrets and local env (examples and the mock-only frontend/.env.localmock are tracked)
+.env
+.env.local
+.env.*.local
+
+# local isolated stack: database cluster, generated passwords, mock keys, logs
+.local/
+.local-*/
+
+# build / tooling output
+node_modules/
+dist/
+*.tsbuildinfo
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.pytest-out.txt

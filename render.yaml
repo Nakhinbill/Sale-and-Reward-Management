@@ -1,0 +1,44 @@
+# Render Blueprint: FastAPI web service + static site. Secrets are entered in the Render dashboard (sync: false).
+services:
+  - type: web
+    name: lucky-draw-api
+    runtime: python
+    plan: free
+    region: singapore # same region as the Supabase project (ap-southeast-1)
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:build --factory --host 0.0.0.0 --port $PORT --proxy-headers
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.7
+      - key: DATABASE_URL # lucky_draw_api login via Supabase Session pooler, ?sslmode=require
+        sync: false
+      - key: SUPABASE_URL # https://<project-ref>.supabase.co
+        sync: false
+      - key: SUPABASE_JWT_SECRET # only for legacy HS256 projects; otherwise leave empty
+        sync: false
+      - key: CORS_ORIGINS # e.g. https://lucky-draw-web.onrender.com
+        sync: false
+
+  - type: web
+    name: lucky-draw-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+    envVars:
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_PUBLISHABLE_KEY # sb_publishable_... (never the secret/service_role key)
+        sync: false
+      - key: VITE_API_BASE_URL # e.g. https://lucky-draw-api.onrender.com
+        sync: false

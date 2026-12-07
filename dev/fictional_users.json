@@ -1,0 +1,13 @@
+{
+  "_note": "Fictional local-only accounts for the isolated dev database and the mock Auth server. Never create these in a hosted project.",
+  "password": "rehearsal-only-2026",
+  "users": [
+    { "key": "organizer", "id": "03126940-36e3-4ece-a1b6-c409b0967593", "email": "organizer@lucky.test", "name": "วิภาวรรณ ผู้จัดงาน", "team": "ฝ่ายบุคคล" },
+    { "key": "emp_a", "id": "3b59be21-93af-4474-8c91-1cce4c2e87dd", "email": "nattawut@lucky.test", "name": "ณัฐวุฒิ ศรีสวัสดิ์วงศ์ไพบูลย์เจริญ", "team": "ทีมภาคเหนือ" },
+    { "key": "emp_b", "id": "30f51e00-b3ba-4fef-a90f-644012fc815e", "email": "kamonchanok@lucky.test", "name": "กมลชนก ใจดี", "team": "ทีมกรุงเทพฯ" },
+    { "key": "emp_c", "id": "5be1db7b-55d6-4a18-b1dc-0cbdaac7d4e6", "email": "thanapon@lucky.test", "name": "ธนพล มั่นคง", "team": "ทีมภาคเหนือ" },
+    { "key": "emp_d", "id": "dd46b2b6-eb48-48c5-b817-e991d74fb8e6", "email": "piyanuch@lucky.test", "name": "ปิยะนุช รุ่งเรืองสุข", "team": "ทีมกรุงเทพฯ" },
+    { "key": "emp_e", "id": "91285122-7669-4c44-8258-40f4016ac3aa", "email": "somsak@lucky.test", "name": "สมศักดิ์ ทองดี", "team": "ทีมภาคใต้" },
+    { "key": "outsider", "id": "5f5276e5-877a-4d2f-905a-f464dbcb6934", "email": "outsider@lucky.test", "name": "บุคคลภายนอก", "team": "-" }
+  ]
+}

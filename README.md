@@ -1,1 +1,145 @@
-# Sale-and-Reward-Management
+# Sale-and-Reward-Management — Thai sales lucky draw
+
+Mobile-first Thai web app. Employees record their sales and earn lottery tickets. An organizer spins a
+shared live wheel for three prizes. The stack is React/TypeScript (Vite), FastAPI, and Supabase Auth +
+Postgres.
+
+**Contract:** [db/001_lucky_draw_fresh.sql](db/001_lucky_draw_fresh.sql) (kept byte-for-byte as supplied).
+Every write goes through its four functions (`new_campaign`, `set_member`, `record_sale`, `spin`), plus
+`reset_draws` from the add-on [db/002_reset_draws.sql](db/002_reset_draws.sql). Ticket
+counts, ranks, bonus status, winners and prize values all come from the database.
+
+| Rule (from the SQL) | |
+|---|---|
+| Tickets | 0 below ฿25,000; otherwise 1 + ⌊(total − 25,000) / 18,000⌋ |
+| Prizes | Prize 1 = ฿500, prize 2 = ฿300, prize 3 (bonus) = ฿500 only if all sales combined are **more than** ฿400,000 |
+| Draw | Weighted by tickets, inside `lucky_draw.spin`. A prior winner can't win again. The first successful spin freezes sales |
+
+```
+db/        contract SQL (+ db/local/ stub used ONLY for the isolated local database)
+backend/   FastAPI app (app/), pytest suite (tests/)
+frontend/  React app (src/), Playwright walkthrough (e2e/)
+dev/       local-only tooling: isolated Postgres cluster, MOCK Supabase Auth, fictional accounts
+docs/screenshots/  screenshots from the browser walkthrough
+```
+
+## Environment variables
+
+**Backend** (server only; `backend/.env`, see [backend/.env.example](backend/.env.example)):
+
+| Name | Value |
+|---|---|
+| `DATABASE_URL` | `postgresql://lucky_draw_api.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require`. This is the dedicated login, connected through the Supabase **Session pooler**. URL-encode the password. |
+| `SUPABASE_URL` | `https://<project-ref>.supabase.co`. Tokens are verified against `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (ES256/RS256). |
+| `SUPABASE_JWT_SECRET` | Optional. Set it only if the project still uses the legacy HS256 shared secret. |
+| `CORS_ORIGINS` | Comma-separated browser origins, for example `https://lucky-draw-web.onrender.com`. Leave empty for local dev. |
+| `DB_POOL_MAX` | Optional, default `10`. |
+
+**Frontend** (public; compiled into the bundle; `frontend/.env`, see [frontend/.env.example](frontend/.env.example)):
+
+| Name | Value |
+|---|---|
+| `VITE_SUPABASE_URL` | `https://<project-ref>.supabase.co` |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | `sb_publishable_…`. **Never** the secret or service_role key. |
+| `VITE_API_BASE_URL` | Public API URL, for example `https://lucky-draw-api.onrender.com`. Leave empty locally (Vite forwards `/api` to `127.0.0.1:8000`). |
+
+The browser receives only these three values plus its own Auth session. It never sends an actor ID: the
+API reads the user's UUID from the verified token (`sub`).
+
+## Supabase setup and account bootstrap (once per project)
+
+Use a separate **test** project first. Don't run this against a project that has the old prototype
+migrations. The script aborts if a `lucky_draw` schema already exists.
+
+1. **SQL Editor** (as project owner): paste and run `db/001_lucky_draw_fresh.sql` once, then
+   `db/002_reset_draws.sql` (also run 002 on an existing project to enable draw resets).
+2. **Authentication → Users → Add user**: create the organizer and each employee with email + password,
+   and tick *Auto Confirm User*. Copy each user's **UID**. Optionally disable *Allow new users to sign up*
+   (Authentication → Sign In / Providers), because accounts are provisioned here.
+3. **SQL Editor**: run the bootstrap from the end of the contract with real values:
+   ```sql
+   insert into lucky_draw.organizers(user_id) values ('<organizer-auth-uuid>');
+   create role lucky_draw_api login inherit password '<new-strong-unique-password>';
+   grant lucky_draw_backend to lucky_draw_api;
+   ```
+   Use `lucky_draw_api` only in the FastAPI `DATABASE_URL`. The API refuses to start if its login is a
+   superuser, bypasses RLS, isn't in `lucky_draw_backend`, or doesn't default to READ COMMITTED.
+4. The organizer signs in, opens **จัดการ**, creates a campaign and adds each employee by **Auth UUID +
+   Thai display name + team**. An employee who signs in before being added sees their own user ID with
+   a copy button, so they can send it to the organizer.
+
+## Local run
+
+Prerequisites: Python 3.13 with [uv](https://docs.astral.sh/uv/), Node 20+, and PostgreSQL 15+ binaries
+(found automatically under `C:\Program Files\PostgreSQL\<v>\bin`, or set `PG_BIN`).
+
+### A. Fully local: isolated database + MOCK Auth (no Supabase project needed)
+
+```powershell
+cd backend; uv sync
+uv run python ../dev/localstack.py init            # new cluster in .local/ (port 54329) + contract + bootstrap
+uv run python ../dev/localstack.py seed-rehearsal  # optional: open fictional campaign, 3 eligible, undrawn
+# three terminals:
+uv run python ../dev/mock_auth.py --port 54321                                    # MOCK Supabase Auth
+$env:LUCKY_DRAW_ENV_FILE="../.local/backend.env"; uv run uvicorn app.main:build --factory --port 8000
+cd ../frontend; npm ci; npm run dev:localmock                                     # http://127.0.0.1:5173
+```
+
+Fictional accounts are in [dev/fictional_users.json](dev/fictional_users.json) (all use password
+`rehearsal-only-2026`). Organizer: `organizer@lucky.test`. Employees: `nattawut@`, `kamonchanok@`,
+`thanapon@`, `piyanuch@`, `somsak@lucky.test`. Non-member: `outsider@lucky.test`.
+`localstack.py stop` / `start` stops and restarts the cluster.
+The mock Auth server is a test double: the sign-in screen shows a **MOCK AUTH (local)** badge. Never deploy it.
+
+### B. Against a real (test) Supabase project
+
+Fill `backend/.env` and `frontend/.env` from the examples, then:
+
+```powershell
+cd backend; uv run uvicorn app.main:build --factory --port 8000
+cd frontend; npm run dev
+```
+
+### Tests
+
+```powershell
+cd backend;  uv run pytest            # creates and removes its OWN throwaway Postgres cluster
+cd frontend; npm test                 # money + wheel geometry unit tests
+cd frontend; $env:WEB_URL="http://127.0.0.1:5173"; npm run e2e   # needs stack A running and Microsoft Edge
+```
+
+## Deploy on Render
+
+[render.yaml](render.yaml) is a Blueprint with two services:
+
+- **API (Web Service, Python)**:
+  - root `backend`
+  - build `pip install -r requirements.txt`
+  - start `uvicorn app.main:build --factory --host 0.0.0.0 --port $PORT --proxy-headers`
+  - health check `/api/health`
+  - env `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_JWT_SECRET` (usually empty), `CORS_ORIGINS` = the static site URL, `PYTHON_VERSION=3.13.7`
+  - Use the Supabase **Session pooler** host (IPv4) in `DATABASE_URL`. The transaction pooler (6543) also works, because prepared statements are disabled.
+- **Web (Static Site)**:
+  - root `frontend`
+  - build `npm ci && npm run build`
+  - publish `dist`
+  - rewrite `/*` → `/index.html`
+  - env `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_API_BASE_URL` = the API URL
+
+Vite reads these at **build** time, so redeploy the site after changing them. In Supabase, add the static
+site URL under Authentication → URL Configuration.
+
+## How it behaves
+
+- **Sales**:
+  - A save gets a submission UUID that is stored (per account + campaign) *before* sending. Ambiguous failures, retries and reloads reuse it. A deliberate new sale gets a new UUID.
+  - The receipt comes from the save. Totals are read separately and retried if that read fails, without re-sending the sale.
+  - Celebration appears only when the server's ticket count goes up.
+- **Live wheel**:
+  - The signed-in app shell polls `GET /api/campaigns/{id}/live` about every 2 s while the page is visible, and immediately on focus, visibility and reconnect.
+  - Every open page renders the saved draw (`id`, ordered `pool`, tickets, `winner_id`, `started_at`, `reveal_at`). Sectors are proportional to tickets in pool order.
+  - The landing angle is derived from the draw ID, so it always lands inside the winner's sector, and the animation is computed from the database clock. Late arrivals join mid-spin or see the saved winner.
+  - Dismissals are stored per account + campaign + draw ID. The organizer's button response and the poll merge by draw ID, so a draw is never shown twice.
+- **Spin button**: sends the prize number shown on screen (also on retry). Before the first spin it requires a one-line confirmation that sales close. It is disabled until the previous reveal ends, and stays disabled with a Thai explanation when nobody qualifies (campaign stays open), when everyone eligible has won, when the bonus is locked, or when all prizes are drawn.
+- **Reset draws** (organizer, จัดการ › จับรางวัล › รีเซ็ตการจับรางวัล, with a confirmation): deletes every saved draw of the campaign and reopens it, returning to the state before the first spin. Everyone with tickets is eligible again, the next spin is prize 1, and sales/roster stay open until that spin freezes them again. Refused while a wheel is still revealing; repeating it is harmless. API: `POST /api/campaigns/{id}/draws/reset`.
+- **Receipts** can't be edited or deleted (MVP).

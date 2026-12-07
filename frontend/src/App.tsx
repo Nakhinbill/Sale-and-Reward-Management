@@ -1,0 +1,293 @@
+import type { Session } from "@supabase/supabase-js";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { AdminPage, CreateCampaign } from "./components/AdminPage";
+import { DrawOverlay } from "./components/DrawOverlay";
+import { LeaderboardPage, ReceiptsPage, ResultsPage } from "./components/Pages";
+import { SalesPage } from "./components/SalesPage";
+import { ApiError, api, errorText } from "./lib/api";
+import { AUTH_MODE_LABEL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./lib/config";
+import { chosenCampaign } from "./lib/storage";
+import { supabase } from "./lib/supabase";
+import type { Campaign, Me } from "./lib/types";
+import { LiveProvider, useLive } from "./live";
+
+type Route = "sales" | "board" | "receipts" | "results" | "admin";
+const ROUTES: Route[] = ["sales", "board", "receipts", "results", "admin"];
+
+function useHashRoute(): [Route | null, (r: Route) => void] {
+  const read = () => {
+    const h = window.location.hash.replace(/^#\/?/, "") as Route;
+    return ROUTES.includes(h) ? h : null;
+  };
+  const [route, setRoute] = useState<Route | null>(read);
+  useEffect(() => {
+    const on = () => setRoute(read());
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  return [route, (r: Route) => (window.location.hash = `/${r}`)];
+}
+
+export default function App() {
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
+    return <Centered><p>ยังไม่ได้ตั้งค่า VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY</p></Centered>;
+  }
+  if (session === undefined) return <Centered><p className="muted">กำลังโหลด…</p></Centered>;
+  if (!session) return <SignIn />;
+  return <Shell key={session.user.id} uid={session.user.id} email={session.user.email ?? ""} />;
+}
+
+function Centered({ children }: { children: React.ReactNode }) {
+  return <div className="centered">{children}</div>;
+}
+
+function SignIn() {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (err) setError(err.message.includes("Invalid login") ? "อีเมลหรือรหัสผ่านไม่ถูกต้อง" : "เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่");
+    setBusy(false);
+  };
+  return (
+    <div className="signin">
+      <form className="card signin-card" onSubmit={submit}>
+        <div className="brand-mark" aria-hidden="true">🎡</div>
+        <h1>ลุ้นโชคยอดขาย</h1>
+        <p className="muted">เข้าสู่ระบบครั้งเดียว แล้วบันทึกยอดขายเพื่อสะสมตั๋วลุ้นรางวัล</p>
+        <label className="field-label" htmlFor="email">อีเมล</label>
+        <input id="email" className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
+        <label className="field-label" htmlFor="password">รหัสผ่าน</label>
+        <input id="password" className="input" type="password" autoComplete="current-password" value={password}
+          onChange={(e) => setPassword(e.target.value)} required />
+        {error && <p className="field-error" role="alert">{error}</p>}
+        <button className="btn btn-primary btn-xl" disabled={busy}>{busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}</button>
+        {AUTH_MODE_LABEL && <p className="mock-badge">{AUTH_MODE_LABEL}</p>}
+      </form>
+    </div>
+  );
+}
+
+/** If there is exactly one open campaign, use it; otherwise keep an explicit choice or ask. */
+function pickCampaign(me: Me, uid: string, current: string | null): string | null {
+  const list = me.campaigns;
+  if (current && list.some((c) => c.id === current)) return current;
+  const chosen = chosenCampaign.get(uid);
+  if (chosen && list.some((c) => c.id === chosen)) return chosen;
+  const joined = list.filter((c) => c.is_member);
+  const pool = joined.length ? joined : list;
+  const open = pool.filter((c) => !c.frozen_at);
+  if (open.length === 1) return open[0].id;
+  if (pool.length === 1) return pool[0].id;
+  if (open.length === 0 && pool.length > 0) {
+    // Nothing open: the most recently frozen campaign is where a draw is (or just was) happening.
+    return [...pool].sort((a, b) => (b.frozen_at ?? "").localeCompare(a.frozen_at ?? ""))[0].id;
+  }
+  return null;
+}
+
+function Shell({ uid, email }: { uid: string; email: string }) {
+  const [me, setMe] = useState<Me | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [cid, setCid] = useState<string | null>(null);
+  const [route, go] = useHashRoute();
+
+  const loadMe = useCallback(async () => {
+    try {
+      const m = await api.me();
+      setMe(m);
+      setError(null);
+      setCid((cur) => {
+        const next = pickCampaign(m, uid, cur);
+        if (next) chosenCampaign.set(uid, next); // keep this tab on the same campaign across reloads
+        return next;
+      });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) await supabase.auth.signOut();
+      setError(errorText(e));
+    }
+  }, [uid]);
+  useEffect(() => {
+    void loadMe();
+  }, [loadMe]);
+
+  const choose = (id: string | null) => {
+    chosenCampaign.set(uid, id);
+    setCid(id);
+  };
+
+  if (!me) {
+    return (
+      <Centered>
+        {error ? (
+          <div className="card">
+            <p>{error}</p>
+            <button className="btn btn-dark" onClick={() => void loadMe()}>ลองอีกครั้ง</button>
+          </div>
+        ) : (
+          <p className="muted">กำลังโหลด…</p>
+        )}
+      </Centered>
+    );
+  }
+
+  const campaign = me.campaigns.find((c) => c.id === cid) ?? null;
+  const onCreated = (c: Campaign) => {
+    chosenCampaign.set(uid, c.id);
+    setCid(c.id);
+    void loadMe();
+    go("admin");
+  };
+
+  if (!campaign) {
+    return (
+      <div className="app">
+        <TopBar email={email} />
+        <main className="main stack">
+          <CampaignPicker me={me} onPick={choose} />
+          {me.is_organizer && <CreateCampaign onCreated={onCreated} />}
+        </main>
+      </div>
+    );
+  }
+
+  const isMember = !!campaign.is_member;
+  const tabs: { id: Route; label: string; icon: string }[] = [
+    ...(isMember ? [{ id: "sales" as Route, label: "ยอดขาย", icon: "฿" }] : []),
+    { id: "board", label: "อันดับ", icon: "🏆" },
+    ...(isMember ? [{ id: "receipts" as Route, label: "ใบเสร็จ", icon: "🧾" }] : []),
+    { id: "results", label: "ผลรางวัล", icon: "🎡" },
+    ...(me.is_organizer ? [{ id: "admin" as Route, label: "จัดการ", icon: "⚙" }] : []),
+  ];
+  const active: Route = route && tabs.some((t) => t.id === route) ? route : tabs[0].id;
+
+  return (
+    <LiveProvider cid={campaign.id}>
+      <div className="app">
+        <TopBar email={email}>
+          <CampaignSwitch me={me} campaign={campaign} onPick={choose} />
+        </TopBar>
+        <ConnectionPill />
+        <FreezeWatcher onChange={() => void loadMe()} />
+        <main className="main">
+          {active === "sales" && <SalesPage key={campaign.id} uid={uid} cid={campaign.id} campaignFrozen={!!campaign.frozen_at} />}
+          {active === "board" && <LeaderboardPage cid={campaign.id} />}
+          {active === "receipts" && <ReceiptsPage cid={campaign.id} />}
+          {active === "results" && <ResultsPage />}
+          {active === "admin" && <AdminPage campaign={campaign} myId={uid} onCreated={onCreated} />}
+        </main>
+        <nav className="tabs" aria-label="เมนู">
+          {tabs.map((t) => (
+            <a key={t.id} href={`#/${t.id}`} className={t.id === active ? "tab active" : "tab"} aria-current={t.id === active ? "page" : undefined}>
+              <span className="tab-icon" aria-hidden="true">{t.icon}</span>
+              <span>{t.label}</span>
+            </a>
+          ))}
+        </nav>
+        <DrawOverlay uid={uid} cid={campaign.id} isMember={isMember} />
+      </div>
+    </LiveProvider>
+  );
+}
+
+function TopBar({ email, children }: { email: string; children?: React.ReactNode }) {
+  return (
+    <header className="topbar">
+      <div className="topbar-inner">
+        <span className="logo" aria-hidden="true">🎡</span>
+        <div className="topbar-main">{children ?? <strong>ลุ้นโชคยอดขาย</strong>}</div>
+        <details className="account">
+          <summary aria-label="บัญชี">☰</summary>
+          <div className="account-menu">
+            <p className="small">{email}</p>
+            {AUTH_MODE_LABEL && <p className="mock-badge">{AUTH_MODE_LABEL}</p>}
+            <button className="btn btn-ghost" onClick={() => void supabase.auth.signOut()}>ออกจากระบบ</button>
+          </div>
+        </details>
+      </div>
+    </header>
+  );
+}
+
+function statusLabel(c: Campaign) {
+  return c.frozen_at ? "ปิดรับยอดแล้ว" : "เปิดรับยอด";
+}
+
+function CampaignSwitch({ me, campaign, onPick }: { me: Me; campaign: Campaign; onPick: (id: string) => void }) {
+  return (
+    <div className="campaign-switch">
+      {me.campaigns.length > 1 ? (
+        <select aria-label="เลือกแคมเปญ" value={campaign.id} onChange={(e) => onPick(e.target.value)}>
+          {me.campaigns.map((c) => (
+            <option key={c.id} value={c.id}>{c.name} · {statusLabel(c)}</option>
+          ))}
+        </select>
+      ) : (
+        <strong className="campaign-name">{campaign.name}</strong>
+      )}
+      {campaign.is_member && campaign.display_name && <span className="small muted who-line">{campaign.display_name} · {campaign.team}</span>}
+    </div>
+  );
+}
+
+function CampaignPicker({ me, onPick }: { me: Me; onPick: (id: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  if (me.campaigns.length === 0) {
+    return (
+      <section className="card">
+        <h2 className="section-title">ยังไม่มีแคมเปญ</h2>
+        <p>{me.is_organizer ? "สร้างแคมเปญแรกด้านล่าง" : "ส่งรหัสผู้ใช้นี้ให้ผู้จัดกิจกรรมเพื่อเพิ่มคุณเข้าแคมเปญ"}</p>
+        <p className="mono uid-box">{me.user_id}</p>
+        <button className="btn btn-ghost" onClick={() => navigator.clipboard?.writeText(me.user_id).then(() => setCopied(true))}>
+          {copied ? "คัดลอกแล้ว" : "คัดลอกรหัสผู้ใช้"}
+        </button>
+      </section>
+    );
+  }
+  return (
+    <section className="card">
+      <h2 className="section-title">เลือกแคมเปญ</h2>
+      <ul className="picker">
+        {me.campaigns.map((c) => (
+          <li key={c.id}>
+            <button className="picker-item" onClick={() => onPick(c.id)}>
+              <span className="picker-name">{c.name}</span>
+              <span className={`status ${c.frozen_at ? "status-locked" : "status-good"}`}>{statusLabel(c)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Reload the campaign list (open/closed labels) when the live state reports a freeze. */
+function FreezeWatcher({ onChange }: { onChange: () => void }) {
+  const { live } = useLive();
+  const frozen = live?.frozen_at ?? null;
+  const seen = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!live) return;
+    if (seen.current !== undefined && seen.current !== frozen) onChange();
+    seen.current = frozen;
+  }, [live, frozen, onChange]);
+  return null;
+}
+
+function ConnectionPill() {
+  const { connection } = useLive();
+  if (connection === "ok") return null;
+  return <div className="conn-pill" role="status">กำลังเชื่อมต่อใหม่…</div>;
+}

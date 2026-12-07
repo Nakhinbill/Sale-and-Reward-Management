@@ -1,0 +1,73 @@
+import { API_BASE } from "./config";
+import { supabase } from "./supabase";
+import type { Campaign, Draw, Eligible, Live, Me, Member, Receipt, Standings } from "./types";
+
+/** The server answered and definitely did not apply the request (4xx with a Thai message). */
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string) {
+    super(message);
+  }
+}
+
+/** We cannot know whether the server applied the request (network failure, timeout, 5xx, garbled reply). */
+export class AmbiguousError extends Error {}
+
+type Opts = { method?: string; body?: unknown; timeoutMs?: number };
+
+async function request<T>(path: string, { method = "GET", body, timeoutMs = 15000 }: Opts = {}): Promise<T> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new ApiError(401, "unauthenticated", "กรุณาเข้าสู่ระบบ");
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
+      cache: "no-store",
+    });
+  } catch {
+    throw new AmbiguousError("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้");
+  } finally {
+    clearTimeout(timer);
+  }
+  let payload: any = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (res.ok && payload !== null) return payload as T;
+  if (res.status >= 500 || res.status === 408 || res.status === 429 || payload === null || res.ok) {
+    throw new AmbiguousError("เซิร์ฟเวอร์ไม่ตอบกลับตามปกติ");
+  }
+  throw new ApiError(res.status, payload.code ?? "error", payload.message ?? "เกิดข้อผิดพลาด");
+}
+
+const c = (id: string) => `/api/campaigns/${encodeURIComponent(id)}`;
+
+export const api = {
+  me: () => request<Me>("/api/me"),
+  createCampaign: (title: string) => request<Campaign>("/api/campaigns", { method: "POST", body: { title } }),
+  members: (cid: string) => request<{ members: Member[] }>(`${c(cid)}/members`),
+  setMember: (cid: string, userId: string, display_name: string, team: string) =>
+    request<unknown>(`${c(cid)}/members/${encodeURIComponent(userId)}`, { method: "PUT", body: { display_name, team } }),
+  recordSale: (cid: string, request_id: string, amount: string) =>
+    request<{ receipt: Receipt }>(`${c(cid)}/sales`, { method: "POST", body: { request_id, amount } }),
+  mySales: (cid: string) => request<{ receipts: Receipt[] }>(`${c(cid)}/sales/mine`),
+  standings: (cid: string) => request<Standings>(`${c(cid)}/standings`),
+  live: (cid: string) => request<Live>(`${c(cid)}/live`, { timeoutMs: 8000 }),
+  eligible: (cid: string) => request<{ eligible: Eligible[]; total_tickets: number }>(`${c(cid)}/eligible`),
+  spin: (cid: string, prize_no: number) =>
+    request<{ draw: Draw; live: Live }>(`${c(cid)}/spin`, { method: "POST", body: { prize_no } }),
+  resetDraws: (cid: string) => request<{ cleared: number; live: Live }>(`${c(cid)}/draws/reset`, { method: "POST" }),
+};
+
+export function errorText(e: unknown): string {
+  if (e instanceof ApiError || e instanceof AmbiguousError) return e.message;
+  return "เกิดข้อผิดพลาดที่ไม่คาดคิด";
+}
