@@ -133,8 +133,8 @@ function Roster({ cid, frozen, myId }: { cid: string; frozen: boolean; myId: str
 }
 
 const STATE_TEXT: Record<string, string> = {
-  no_eligible: "ยังไม่มีผู้มีสิทธิ์ (ต้องมียอดขายอย่างน้อย ฿25,000 จึงได้ตั๋วใบแรก) แคมเปญยังเปิดรับยอดขายตามปกติ",
-  all_won: "ผู้มีสิทธิ์ทุกคนได้รับรางวัลไปแล้ว ไม่มีผู้เหลือให้จับรางวัลถัดไป ปุ่มหมุนจึงถูกปิด",
+  no_eligible: "ยังไม่มีผู้มีสิทธิ์ (ต้องมียอดขายอย่างน้อย ฿25,000 จึงได้ตั๋วใบแรก และไม่ถูกนำออกจากวงล้อ) แคมเปญยังเปิดรับยอดขายตามปกติ",
+  all_won: "ผู้มีสิทธิ์ทุกคนได้รับรางวัลหรือถูกนำออกจากวงล้อแล้ว ไม่มีผู้เหลือให้จับรางวัลถัดไป ปุ่มหมุนจึงถูกปิด",
   bonus_locked: "จับรางวัลครบแล้ว: รางวัลโบนัสไม่ปลดล็อกเพราะยอดรวมไม่เกิน ฿400,000",
   complete: "จับรางวัลครบทั้ง 3 รางวัลแล้ว",
 };
@@ -142,7 +142,9 @@ const STATE_TEXT: Record<string, string> = {
 function DrawPanel({ cid }: { cid: string }) {
   const { live, draws, version, announce, adopt, refresh } = useLive();
   const now = useServerNow(250);
-  const [eligible, setEligible] = useState<{ eligible: Eligible[]; total_tickets: number } | null>(null);
+  const [eligible, setEligible] = useState<{ eligible: Eligible[]; total_tickets: number; excluded: Eligible[] } | null>(null);
+  const [toggling, setToggling] = useState<string | null>(null); // user_id being taken out / put back
+  const [exMsg, setExMsg] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [unsure, setUnsure] = useState<number | null>(null); // prize sent with an unknown outcome
@@ -191,6 +193,23 @@ function DrawPanel({ cid }: { cid: string }) {
       refresh();
     } finally {
       setBusy(false);
+    }
+  };
+
+  // Take someone out of (or back into) the wheel for the next spins. Idempotent, so a retry is safe.
+  const setExcluded = async (person: Eligible, excluded: boolean) => {
+    if (toggling) return;
+    setToggling(person.user_id);
+    setExMsg(null);
+    try {
+      const r = await api.setExcluded(cid, person.user_id, excluded);
+      adopt(r.live);
+      setEligible(await api.eligible(cid));
+    } catch (err) {
+      setExMsg(`${person.display_name}: ${errorText(err)}`);
+      refresh();
+    } finally {
+      setToggling(null);
     }
   };
 
@@ -254,20 +273,46 @@ function DrawPanel({ cid }: { cid: string }) {
         <>
           <h3 className="sub-title">ผู้มีสิทธิ์ลุ้น {eligible.eligible.length} คน · {total} ตั๋ว</h3>
           <table className="board compact">
-            <thead><tr><th>ชื่อ / ทีม</th><th className="num">ตั๋ว</th><th className="num">โอกาส</th></tr></thead>
+            <thead><tr><th>ชื่อ / ทีม</th><th className="num">ตั๋ว</th><th className="num">โอกาส</th><th aria-label="นำออก" /></tr></thead>
             <tbody>
               {eligible.eligible.map((e) => (
                 <tr key={e.user_id}>
                   <td className="who"><span className="who-name">{e.display_name}</span><span className="who-team">{e.team}</span></td>
                   <td className="num">{e.tickets}</td>
                   <td className="num">{total ? `${((e.tickets / total) * 100).toFixed(1)}%` : "-"}</td>
+                  <td className="num">
+                    <button type="button" className="btn-x" disabled={toggling != null}
+                      title={`นำ ${e.display_name} ออกจากวงล้อ`} aria-label={`นำ ${e.display_name} ออกจากวงล้อ`}
+                      onClick={() => setExcluded(e, true)}>
+                      {toggling === e.user_id ? "…" : "✕"}
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <p className="muted small">ผู้ที่ได้รางวัลแล้วจะไม่มีสิทธิ์ในรางวัลถัดไป · ระบบสุ่มที่ฐานข้อมูลตามจำนวนตั๋ว</p>
+          <p className="muted small">
+            ผู้ที่ได้รางวัลแล้วจะไม่มีสิทธิ์ในรางวัลถัดไป · ระบบสุ่มที่ฐานข้อมูลตามจำนวนตั๋ว · กด ✕ เพื่อนำผู้ที่ไม่เกี่ยวข้องออกจากวงล้อ
+          </p>
         </>
       )}
+
+      {eligible && eligible.excluded.length > 0 && state !== "complete" && (
+        <div className="excluded">
+          <h3 className="sub-title">นำออกจากวงล้อแล้ว {eligible.excluded.length} คน</h3>
+          <ul className="excluded-list">
+            {eligible.excluded.map((e) => (
+              <li key={e.user_id}>
+                <span className="who"><span className="who-name">{e.display_name}</span><span className="who-team">{e.team} · {e.tickets} ตั๋ว</span></span>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={toggling != null} onClick={() => setExcluded(e, false)}>
+                  {toggling === e.user_id ? "กำลังบันทึก…" : "นำกลับเข้าวงล้อ"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {exMsg && <p className="field-error" role="alert">{exMsg}</p>}
 
       {STATE_TEXT[state] && unsure == null && <p className="notice" role="status">{STATE_TEXT[state]}</p>}
       {state === "revealing" && waitMs > 0 && <p className="notice">รอวงล้อหยุดก่อน อีก {Math.ceil(waitMs / 1000)} วินาที</p>}

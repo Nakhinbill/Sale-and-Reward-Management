@@ -66,6 +66,7 @@ export type Live = {
   bonus_unlocked: boolean;
   sales_count: number;
   member_count: number;
+  excluded_count: number;
   draws: Draw[];
   next: {
     state: NextState;

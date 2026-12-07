@@ -20,7 +20,7 @@ from psycopg import sql
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = ROOT / "db" / "001_lucky_draw_fresh.sql"
-ADDITIONS = [ROOT / "db" / "002_reset_draws.sql"]  # applied in order after the contract
+ADDITIONS = [ROOT / "db" / "002_reset_draws.sql", ROOT / "db" / "003_draw_exclusions.sql"]  # applied in order after the contract
 STUB = ROOT / "db" / "local" / "00_supabase_stub.sql"
 USERS_FILE = ROOT / "dev" / "fictional_users.json"
 
