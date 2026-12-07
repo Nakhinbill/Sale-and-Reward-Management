@@ -1,6 +1,6 @@
 import type { Session } from "@supabase/supabase-js";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { AdminPage, CreateCampaign } from "./components/AdminPage";
+import { AdminPage } from "./components/AdminPage";
 import { DrawOverlay } from "./components/DrawOverlay";
 import { LeaderboardPage, ReceiptsPage, ResultsPage } from "./components/Pages";
 import { SalesPage } from "./components/SalesPage";
@@ -41,8 +41,15 @@ export default function App() {
   }
   if (session === undefined) return <Centered><p className="muted">กำลังโหลด…</p></Centered>;
   if (!session) return <SignIn />;
-  return <Shell key={session.user.id} uid={session.user.id} email={session.user.email ?? ""} />;
+  const meta = session.user.user_metadata ?? {};
+  const profile = { display_name: text(meta.display_name), team: text(meta.team) };
+  return <Shell key={session.user.id} uid={session.user.id} email={session.user.email ?? ""} profile={profile} />;
 }
+
+/** Name and team the user typed when signing up (kept in Supabase Auth user metadata). */
+type Profile = { display_name: string; team: string };
+
+const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 function Centered({ children }: { children: React.ReactNode }) {
   return <div className="centered">{children}</div>;
@@ -75,6 +82,8 @@ function SignIn() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [name, setName] = useState("");
+  const [team, setTeam] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -98,10 +107,14 @@ function SignIn() {
   const signUp = async () => {
     if (password.length < MIN_PASSWORD) return setError(`รหัสผ่านต้องมีอย่างน้อย ${MIN_PASSWORD} ตัวอักษร`);
     if (password !== confirm) return setError("รหัสผ่านทั้งสองช่องไม่ตรงกัน");
+    if (!name.trim() || !team.trim()) return setError("กรุณากรอกชื่อและทีม");
     const { data, error: err } = await supabase.auth.signUp({
       email: email.trim(),
       password,
-      options: { emailRedirectTo: window.location.origin + window.location.pathname },
+      options: {
+        emailRedirectTo: window.location.origin + window.location.pathname,
+        data: { display_name: name.trim(), team: team.trim() }, // used to join the campaign on first sign-in
+      },
     });
     if (err) return setError(signUpErrorText(err));
     // With a session the user is signed in straight away (onAuthStateChange takes over). Without one the
@@ -136,7 +149,7 @@ function SignIn() {
         <h1>{signingUp ? "สร้างบัญชีใหม่" : "ลุ้นโชคยอดขาย"}</h1>
         <p className="muted">
           {signingUp
-            ? "สมัครด้วยอีเมลของคุณ จากนั้นส่งรหัสผู้ใช้ให้ผู้จัดกิจกรรมเพื่อเข้าร่วมแคมเปญ"
+            ? "สมัครด้วยอีเมลของคุณ เข้าสู่ระบบแล้วเริ่มบันทึกยอดขายได้ทันที"
             : "เข้าสู่ระบบครั้งเดียว แล้วบันทึกยอดขายเพื่อสะสมตั๋วลุ้นรางวัล"}
         </p>
         {notice && <p className="notice" role="status">{notice}</p>}
@@ -151,6 +164,7 @@ function SignIn() {
             <label className="field-label" htmlFor="confirm">ยืนยันรหัสผ่าน</label>
             <input id="confirm" className="input" type="password" autoComplete="new-password" value={confirm}
               onChange={(e) => setConfirm(e.target.value)} required />
+            <NameTeamFields name={name} team={team} onName={setName} onTeam={setTeam} />
           </>
         )}
         {error && <p className="field-error" role="alert">{error}</p>}
@@ -187,11 +201,74 @@ function pickCampaign(me: Me, uid: string, current: string | null): string | nul
   return null;
 }
 
-function Shell({ uid, email }: { uid: string; email: string }) {
+function NameTeamFields({ name, team, onName, onTeam }: {
+  name: string; team: string; onName: (v: string) => void; onTeam: (v: string) => void;
+}) {
+  return (
+    <>
+      <label className="field-label" htmlFor="dname">ชื่อที่แสดง</label>
+      <input id="dname" className="input" autoComplete="name" maxLength={80} value={name} placeholder="เช่น สมหญิง ใจดี"
+        onChange={(e) => onName(e.target.value)} required />
+      <label className="field-label" htmlFor="team">ทีม</label>
+      <input id="team" className="input" maxLength={60} value={team} placeholder="เช่น ทีมกรุงเทพฯ"
+        onChange={(e) => onTeam(e.target.value)} required />
+    </>
+  );
+}
+
+/**
+ * Puts a signed-in employee into the current campaign. With the name and team from sign-up this happens
+ * on its own; accounts without them (created before, or in the dashboard) fill them in once here.
+ */
+function JoinCampaign({ profile, onJoined }: { profile: Profile; onJoined: () => Promise<void> }) {
+  const [name, setName] = useState(profile.display_name);
+  const [team, setTeam] = useState(profile.team);
+  const [busy, setBusy] = useState(!!(profile.display_name && profile.team));
+  const [error, setError] = useState<string | null>(null);
+  const started = useRef(false);
+
+  const join = useCallback(async (n: string, t: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.join(n, t); // idempotent, so retrying after a network error is safe
+      await onJoined();
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  }, [onJoined]);
+
+  useEffect(() => {
+    if (started.current || !profile.display_name || !profile.team) return;
+    started.current = true;
+    void join(profile.display_name, profile.team);
+  }, [join, profile]);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!busy && name.trim() && team.trim()) void join(name.trim(), team.trim());
+  };
+
+  if (busy && !error) return <p className="muted">กำลังเข้าร่วมแคมเปญ…</p>;
+  return (
+    <form className="card" onSubmit={submit}>
+      <h2 className="section-title">เข้าร่วมแคมเปญ</h2>
+      <p>กรอกชื่อและทีมของคุณ เพื่อให้แสดงในตารางอันดับและวงล้อ</p>
+      <NameTeamFields name={name} team={team} onName={setName} onTeam={setTeam} />
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <button className="btn btn-primary btn-xl" disabled={busy || !name.trim() || !team.trim()}>
+        {busy ? "กำลังเข้าร่วม…" : "เข้าร่วม"}
+      </button>
+    </form>
+  );
+}
+
+function Shell({ uid, email, profile }: { uid: string; email: string; profile: Profile }) {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cid, setCid] = useState<string | null>(null);
-  const [route, go] = useHashRoute();
+  const [route] = useHashRoute();
 
   const loadMe = useCallback(async () => {
     try {
@@ -233,20 +310,15 @@ function Shell({ uid, email }: { uid: string; email: string }) {
   }
 
   const campaign = me.campaigns.find((c) => c.id === cid) ?? null;
-  const onCreated = (c: Campaign) => {
-    chosenCampaign.set(uid, c.id);
-    setCid(c.id);
-    void loadMe();
-    go("admin");
-  };
 
   if (!campaign) {
+    // Employees only see campaigns they are in, so an empty list means "not joined yet".
+    const mustJoin = !me.is_organizer && me.campaigns.length === 0;
     return (
       <div className="app">
         <TopBar email={email} />
         <main className="main stack">
-          <CampaignPicker me={me} onPick={choose} />
-          {me.is_organizer && <CreateCampaign onCreated={onCreated} />}
+          {mustJoin ? <JoinCampaign profile={profile} onJoined={loadMe} /> : <CampaignPicker me={me} onPick={choose} />}
         </main>
       </div>
     );
@@ -275,7 +347,7 @@ function Shell({ uid, email }: { uid: string; email: string }) {
           {active === "board" && <LeaderboardPage cid={campaign.id} />}
           {active === "receipts" && <ReceiptsPage cid={campaign.id} />}
           {active === "results" && <ResultsPage />}
-          {active === "admin" && <AdminPage campaign={campaign} myId={uid} onCreated={onCreated} />}
+          {active === "admin" && <AdminPage campaign={campaign} myId={uid} />}
         </main>
         <nav className="tabs" aria-label="เมนู">
           {tabs.map((t) => (
@@ -332,16 +404,11 @@ function CampaignSwitch({ me, campaign, onPick }: { me: Me; campaign: Campaign; 
 }
 
 function CampaignPicker({ me, onPick }: { me: Me; onPick: (id: string) => void }) {
-  const [copied, setCopied] = useState(false);
   if (me.campaigns.length === 0) {
     return (
       <section className="card">
         <h2 className="section-title">ยังไม่มีแคมเปญ</h2>
-        <p>{me.is_organizer ? "สร้างแคมเปญแรกด้านล่าง" : "ส่งรหัสผู้ใช้นี้ให้ผู้จัดกิจกรรมเพื่อเพิ่มคุณเข้าแคมเปญ"}</p>
-        <p className="mono uid-box">{me.user_id}</p>
-        <button className="btn btn-ghost" onClick={() => navigator.clipboard?.writeText(me.user_id).then(() => setCopied(true))}>
-          {copied ? "คัดลอกแล้ว" : "คัดลอกรหัสผู้ใช้"}
-        </button>
+        <p>สร้างแคมเปญโดยรันไฟล์ db/004_self_join.sql ใน Supabase SQL Editor แล้วโหลดหน้านี้ใหม่</p>
       </section>
     );
   }

@@ -299,10 +299,11 @@ def test_browser_roles_have_no_access(cluster):
             r = conn.execute(
                 """select has_schema_privilege(%(r)s,'lucky_draw','usage') as schema_usage,
                           has_function_privilege(%(r)s,'lucky_draw.record_sale(uuid,uuid,uuid,numeric)','execute') as sale,
-                          has_function_privilege(%(r)s,'lucky_draw.spin(uuid,uuid,integer)','execute') as spin""",
+                          has_function_privilege(%(r)s,'lucky_draw.spin(uuid,uuid,integer)','execute') as spin,
+                          has_function_privilege(%(r)s,'lucky_draw.join_current(uuid,text,text)','execute') as joins""",
                 {"r": role},
             ).fetchone()
-            assert r == (False, False, False), role
+            assert r == (False, False, False, False), role
 
 
 # ------------------------------------------------------------------ reset_draws (db/002_reset_draws.sql)

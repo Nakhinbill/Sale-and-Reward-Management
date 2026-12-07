@@ -8,39 +8,6 @@ import { prizeLabel } from "./DrawOverlay";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function CreateCampaign({ onCreated }: { onCreated: (c: Campaign) => void }) {
-  const [title, setTitle] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || busy) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      const c = await api.createCampaign(title.trim());
-      setTitle("");
-      onCreated(c);
-    } catch (err) {
-      setMsg(errorText(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <form className="card" onSubmit={submit}>
-      <h2 className="section-title">สร้างแคมเปญใหม่</h2>
-      <label className="field-label" htmlFor="ctitle">ชื่อแคมเปญ</label>
-      <div className="row">
-        <input id="ctitle" className="input" value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)}
-          placeholder="เช่น ลุ้นโชคยอดขาย ธันวาคม" />
-        <button className="btn btn-dark" disabled={busy || !title.trim()}>สร้าง</button>
-      </div>
-      {msg && <p className="field-error">{msg}</p>}
-    </form>
-  );
-}
-
 function Roster({ cid, frozen, myId }: { cid: string; frozen: boolean; myId: string }) {
   const { version, refresh } = useLive();
   const [members, setMembers] = useState<Member[] | null>(null);
@@ -89,7 +56,8 @@ function Roster({ cid, frozen, myId }: { cid: string; frozen: boolean; myId: str
             placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
             onChange={(e) => setForm({ ...form, user_id: e.target.value })} />
           <p className="field-help">
-            สร้างบัญชีใน Supabase Dashboard › Authentication › Users แล้วคัดลอก UUID มาวาง (หรือให้พนักงานเข้าสู่ระบบแล้วส่ง "รหัสผู้ใช้" มาให้)
+            พนักงานที่สมัครเองจะเข้าแคมเปญอัตโนมัติ กดที่รายชื่อด้านล่างเพื่อแก้ไขชื่อหรือทีม
+            (เพิ่มบัญชีที่สร้างใน Supabase Dashboard › Authentication › Users ได้ด้วย UUID)
             {" "}
             <button type="button" className="linklike" onClick={() => setForm({ ...form, user_id: myId })}>ใช้รหัสของฉัน</button>
           </p>
@@ -368,14 +336,13 @@ function DrawPanel({ cid }: { cid: string }) {
   );
 }
 
-export function AdminPage({ campaign, myId, onCreated }: { campaign: Campaign | null; myId: string; onCreated: (c: Campaign) => void }) {
+export function AdminPage({ campaign, myId }: { campaign: Campaign; myId: string }) {
   const { live } = useLive();
-  const frozen = !!(live?.frozen_at ?? campaign?.frozen_at);
+  const frozen = !!(live?.frozen_at ?? campaign.frozen_at);
   return (
     <div className="stack admin">
-      {campaign && <DrawPanel cid={campaign.id} />}
-      {campaign && <Roster cid={campaign.id} frozen={frozen} myId={myId} />}
-      <CreateCampaign onCreated={onCreated} />
+      <DrawPanel cid={campaign.id} />
+      <Roster cid={campaign.id} frozen={frozen} myId={myId} />
     </div>
   );
 }

@@ -33,6 +33,8 @@ CONTRACT_ERRORS: dict[str, tuple[int, str, str]] = {
     "Spin still running": (409, "spin_running", "วงล้อยังหมุนอยู่ รอประกาศผลก่อน"),
     "Bonus locked": (409, "bonus_locked", "รางวัลโบนัสยังไม่ปลดล็อก"),
     "No eligible employees remain": (409, "no_eligible", "ไม่มีผู้มีสิทธิ์ลุ้นรางวัลเหลืออยู่"),
+    # db/004_self_join.sql
+    "No campaign yet": (404, "no_campaign", "ยังไม่มีแคมเปญ กรุณาติดต่อผู้จัดกิจกรรม"),
 }
 
 
@@ -40,7 +42,7 @@ def from_db(exc: psycopg.Error) -> ApiError:
     message = (exc.diag.message_primary or "") if exc.diag else ""
     if message in CONTRACT_ERRORS:
         return ApiError(*CONTRACT_ERRORS[message])
-    if isinstance(exc, pg.UndefinedFunction):  # db/002_reset_draws.sql not applied yet
+    if isinstance(exc, pg.UndefinedFunction):  # db/002_reset_draws.sql or db/004_self_join.sql not applied yet
         return ApiError(503, "feature_unavailable", "ฐานข้อมูลยังไม่รองรับฟังก์ชันนี้ กรุณาติดต่อผู้ดูแลระบบ")
     if isinstance(exc, pg.ForeignKeyViolation):
         return ApiError(404, "unknown_account", "ไม่พบบัญชีผู้ใช้นี้ใน Supabase Auth หรือไม่ได้อยู่ในแคมเปญ")

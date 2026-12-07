@@ -38,7 +38,8 @@ def check_login(pool: ConnectionPool) -> dict:
                    exists(select 1 from pg_catalog.pg_namespace where nspname = 'lucky_draw') as has_schema,
                    pg_catalog.current_setting('transaction_isolation') as isolation,
                    pg_catalog.to_regprocedure('lucky_draw.reset_draws(uuid,uuid)') is not null as has_reset,
-                   pg_catalog.to_regclass('lucky_draw.excluded') is not null as has_exclusions
+                   pg_catalog.to_regclass('lucky_draw.excluded') is not null as has_exclusions,
+                   pg_catalog.to_regprocedure('lucky_draw.join_current(uuid,text,text)') is not null as has_join
             from pg_catalog.pg_roles r where r.rolname = current_user
             """
         ).fetchone()
@@ -55,6 +56,8 @@ def check_login(pool: ConnectionPool) -> dict:
         raise RuntimeError("Database login check failed: " + "; ".join(problems))
     if not row["has_reset"]:
         log.warning("lucky_draw.reset_draws is missing: run db/002_reset_draws.sql to enable draw resets")
+    if not row["has_join"]:
+        log.warning("lucky_draw.join_current is missing: run db/004_self_join.sql so employees can join themselves")
     if not row["has_exclusions"]:
         raise RuntimeError("Database check failed: table lucky_draw.excluded is missing (run db/003_draw_exclusions.sql)")
     log.info("database login %s OK (member of lucky_draw_backend, read committed)", row["login"])

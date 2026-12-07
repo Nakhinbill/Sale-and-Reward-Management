@@ -233,7 +233,6 @@ tr.clickable:hover td { background: #faf6ee; }
 .excluded-list .who-name { text-decoration: line-through; }
 .roster-form { margin-top: 6px; }
 .roster-form .btn { margin-top: 12px; }
-.uid-box { background: #f3eee4; border-radius: 10px; padding: 10px; margin: 10px 0; overflow-wrap: anywhere; }
 .picker { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
 .picker-item { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; text-align: left; background: #f7f3ea; border: 0; border-radius: 12px; padding: 14px; cursor: pointer; min-height: 56px; }
 .picker-name { font-weight: 600; overflow-wrap: anywhere; }
