@@ -1,6 +1,6 @@
 import { API_BASE } from "./config";
 import { supabase } from "./supabase";
-import type { Campaign, Draw, Eligible, Live, Me, Member, Receipt, Standings } from "./types";
+import type { Draw, Eligible, Live, Me, Member, Receipt, Standings } from "./types";
 
 /** The server answered and definitely did not apply the request (4xx with a Thai message). */
 export class ApiError extends Error {
@@ -52,7 +52,8 @@ const c = (id: string) => `/api/campaigns/${encodeURIComponent(id)}`;
 
 export const api = {
   me: () => request<Me>("/api/me"),
-  createCampaign: (title: string) => request<Campaign>("/api/campaigns", { method: "POST", body: { title } }),
+  join: (display_name: string, team: string) =>
+    request<{ campaign_id: string }>("/api/join", { method: "POST", body: { display_name, team } }),
   members: (cid: string) => request<{ members: Member[] }>(`${c(cid)}/members`),
   setMember: (cid: string, userId: string, display_name: string, team: string) =>
     request<unknown>(`${c(cid)}/members/${encodeURIComponent(userId)}`, { method: "PUT", body: { display_name, team } }),

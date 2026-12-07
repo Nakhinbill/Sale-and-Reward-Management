@@ -1,7 +1,8 @@
 """FastAPI app for the Thai sales lucky draw.
 
-Contract: db/001_lucky_draw_fresh.sql + db/002_reset_draws.sql + db/003_draw_exclusions.sql. Writes go
-only through lucky_draw.new_campaign / set_member / record_sale / spin / reset_draws / set_excluded; reads use the lucky_draw tables and views. Every campaign route checks that the
+Contract: db/001_lucky_draw_fresh.sql + db/002_reset_draws.sql + db/003_draw_exclusions.sql +
+db/004_self_join.sql. Writes go only through lucky_draw.new_campaign / set_member / record_sale / spin /
+reset_draws / set_excluded / join_current; reads use the lucky_draw tables and views. Every campaign route checks that the
 verified caller is enrolled in the campaign or is an organizer.
 """
 
@@ -303,6 +304,19 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
             ).fetchone()
 
         return campaign_out(run(q))
+
+    @app.post("/api/join")
+    def join(body: MemberIn, actor: uuid.UUID = Depends(actor_id)):
+        """Enroll the caller in the current campaign (db/004_self_join.sql). Idempotent: an existing
+        membership keeps its name and team."""
+
+        def q(conn):
+            return conn.execute(
+                "select lucky_draw.join_current(%(a)s::uuid, %(n)s::text, %(t)s::text) as id",
+                {"a": actor, "n": body.display_name, "t": body.team},
+            ).fetchone()["id"]
+
+        return {"campaign_id": str(run(q))}
 
     @app.get("/api/campaigns/{campaign_id}/members")
     def members(campaign_id: uuid.UUID, actor: uuid.UUID = Depends(actor_id)):
