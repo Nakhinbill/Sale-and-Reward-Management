@@ -49,7 +49,7 @@ describe("wheel", () => {
 
   it("is deterministic in server time and finishes at reveal", () => {
     const draw = {
-      id: "d1", prize_no: 1, prize_baht: 500, winner_id: "b", winner_name: "B", winner_team: "T",
+      id: "d1", prize_no: 1, prize_baht: 500, prize_name: "รางวัลที่ 1", winner_id: "b", winner_name: "B", winner_team: "T",
       pool: [{ user_id: "a", name: "A", tickets: 2 }, { user_id: "b", name: "B", tickets: 1 }],
       started_at: "2026-12-08T10:00:00.123456+07:00", reveal_at: "2026-12-08T10:00:05.123456+07:00",
     };

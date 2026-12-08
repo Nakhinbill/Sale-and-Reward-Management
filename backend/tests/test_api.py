@@ -146,7 +146,7 @@ def test_sale_flow_43000_two_tickets(client, auth, campaign):
     assert r1["amount"] == "20000.00" and r2["amount"] == "23000.00" and r1["request_id"] != r2["request_id"]
     me = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()["me"]
     assert me == {"total": "43000.00", "tickets": 2, "rank": 1, "next_ticket_at": "61000.00",
-                  "remaining_to_next": "18000.00", "step_progress": 0.0}
+                  "remaining_to_next": "18000.00", "step_progress": 0.0, "excluded": False}
 
 
 def test_money_is_exact(client, auth, campaign):
@@ -192,10 +192,12 @@ def test_leaderboard_shared_ranks_and_me(client, auth, campaign):
 def test_bonus_boolean_from_server(client, auth, campaign):
     cid = campaign({"emp_a": ["400000"]})
     p = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()["progress"]
-    assert p == {"total": "400000.00", "target": "400000.00", "bonus_unlocked": False, "ratio": 1.0}
+    goal = {"prize_no": 3, "name": "รางวัลโบนัส", "baht": 500, "goal": "400000.00", "position": 1.0}
+    assert p == {"total": "400000.00", "since": None, "target": "400000.00", "bonus_unlocked": False, "ratio": 1.0,
+                 "goals": [{**goal, "unlocked": False}]}
     sale(client, auth, cid, "emp_a", "0.01")
     p = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()["progress"]
-    assert p["bonus_unlocked"] is True and p["total"] == "400000.01"
+    assert p["bonus_unlocked"] is True and p["total"] == "400000.01" and p["goals"] == [{**goal, "unlocked": True}]
 
 
 # ------------------------------------------------------------------ live state / spin
@@ -213,6 +215,7 @@ def test_no_one_qualifies_keeps_campaign_open(client, auth, campaign):
     assert live(client, auth, cid)["frozen_at"] is None
     sale(client, auth, cid, "emp_a", "0.01")
     assert live(client, auth, cid)["next"] == {"state": "ready", "prize_no": 1, "prize_baht": 500,
+                                                "prize_name": "รางวัลที่ 1", "goal": None,
                                                 "available_at": None, "remaining_eligible": 1}
 
 
@@ -225,14 +228,13 @@ def test_full_draw_flow_with_all_winners(client, auth, users, campaign):
     assert r.status_code == 200
     d1 = r.json()["draw"]
     assert d1["prize_baht"] == 500 and d1["winner_name"] in (users["emp_a"]["name"], users["emp_b"]["name"])
-    # employees see the same saved draw; frozen; sales closed
+    assert d1["prize_name"] == "รางวัลที่ 1"
+    # employees see the same saved draw; sales stay open while and after spinning
     for key in ("emp_a", "emp_c"):
         lv = live(client, auth, cid, key)
-        assert lv["draws"][0] == d1 and lv["frozen_at"] is not None
+        assert lv["draws"][0] == d1 and lv["frozen_at"] is None
         assert lv["next"]["state"] == "revealing" and lv["next"]["prize_no"] == 2
-    r = client.post(f"/api/campaigns/{cid}/sales", json={"request_id": str(uuid.uuid4()), "amount": "1"},
-                    headers=auth("emp_a"))
-    assert r.status_code == 409 and r.json()["code"] == "sales_closed"
+    sale(client, auth, cid, "emp_a", "1")
     # retry of the displayed prize (ambiguous response) returns the same draw
     assert client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org).json()["draw"]["id"] == d1["id"]
     r = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 2}, headers=org)
@@ -244,10 +246,10 @@ def test_full_draw_flow_with_all_winners(client, auth, users, campaign):
     time.sleep(5.2)
     nxt = live(client, auth, cid)["next"]
     assert nxt["state"] == "all_won" and nxt["prize_no"] is None and nxt["remaining_eligible"] == 0
-    # roster is locked after freezing
+    # the roster stays editable after spinning
     r = client.put(f"/api/campaigns/{cid}/members/{users['emp_d']['id']}", json={"display_name": "x", "team": "y"},
                    headers=org)
-    assert r.status_code == 409 and r.json()["code"] == "campaign_frozen"
+    assert r.status_code == 200, r.text
 
 
 def test_bonus_locked_state_after_two_prizes(client, auth, campaign):
@@ -257,9 +259,49 @@ def test_bonus_locked_state_after_two_prizes(client, auth, campaign):
     time.sleep(5.2)
     client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 2}, headers=org)
     time.sleep(5.2)
-    assert live(client, auth, cid)["next"]["state"] == "bonus_locked"
+    nxt = live(client, auth, cid)["next"]
+    assert (nxt["state"], nxt["prize_no"], nxt["goal"]) == ("bonus_locked", 3, "400000.00")
     r = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 3}, headers=org)
     assert r.status_code == 409 and r.json()["code"] == "bonus_locked"
+    sale(client, auth, cid, "emp_c", "325000.01")  # sales are still open, so the bonus can still unlock
+    assert live(client, auth, cid)["next"]["state"] == "ready"
+
+
+def test_organizer_sets_ticket_price_and_prize_goals(client, auth, users, campaign):
+    cid = campaign({"emp_a": ["30000"], "emp_b": ["150000"]})
+    org, path = auth("organizer"), f"/api/campaigns/{cid}/rules"
+    body = {
+        "first_ticket_at": "10,000", "ticket_step": "5000",
+        "prizes": [
+            {"name": "รางวัลที่ 1", "baht": 1000},
+            {"name": "โบนัส 200k", "baht": 500, "goal": "200000"},
+            {"name": "โบนัส 400k", "baht": 800, "goal": "400000"},
+        ],
+    }
+    assert client.put(path, json=body, headers=auth("emp_a")).status_code == 403
+    for bad in ({**body, "ticket_step": "0"}, {**body, "prizes": []}, {**body, "prizes": [{"name": "x", "baht": 0}]},
+                {**body, "prizes": [{"name": "x", "baht": 5, "goal": "-1"}]}, {**body, "extra": 1}):
+        assert client.put(path, json=bad, headers=org).status_code == 422, bad
+    r = client.put(path, json=body, headers=org)
+    assert r.status_code == 200, r.text
+    lv = r.json()["live"]
+    assert lv["rules"]["first_ticket_at"] == "10000.00" and lv["rules"]["ticket_step"] == "5000.00"
+    assert [(p["baht"], p["goal"], p["unlocked"]) for p in lv["rules"]["prizes"]] == [
+        (1000, None, True), (500, "200000.00", False), (800, "400000.00", False)]
+    assert lv["total"] == "180000.00" and lv["next"]["prize_baht"] == 1000
+    s = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()
+    assert s["me"]["tickets"] == 5 and s["me"]["next_ticket_at"] == "35000.00"
+    assert s["progress"]["target"] == "200000.00" and s["progress"]["ratio"] == 0.45
+    assert [g["position"] for g in s["progress"]["goals"]] == [0.5, 1.0]
+    # taking someone out of the wheel also takes their sales out of the team total, but not off the board
+    client.put(f"/api/campaigns/{cid}/excluded/{users['emp_b']['id']}", json={"excluded": True}, headers=org)
+    s = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()
+    assert s["progress"]["total"] == "30000.00"
+    assert [(r["total"], r["excluded"]) for r in s["rows"]] == [("150000.00", True), ("30000.00", False)]
+    # a saved draw keeps its prize when the list changes afterwards
+    d1 = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org).json()["draw"]
+    r = client.put(path, json={**body, "prizes": [{"name": "ใหม่", "baht": 1}]}, headers=org)
+    assert r.status_code == 200 and live(client, auth, cid)["draws"][0]["prize_baht"] == 1000 == d1["prize_baht"]
 
 
 def test_simultaneous_api_spin_clicks(client, auth, campaign):
@@ -320,3 +362,20 @@ def test_organizer_can_take_people_out_of_the_wheel(client, auth, users, campaig
     assert live(client, auth, cid)["next"]["state"] == "ready"
     r = client.put(f"/api/campaigns/{cid}/excluded/{users['outsider']['id']}", json={"excluded": True}, headers=org)
     assert r.status_code == 404
+
+
+def test_organizer_restarts_the_team_total_for_goals(client, auth, campaign):
+    cid = campaign({"emp_a": ["300000"], "emp_b": ["150000"]})
+    org, path = auth("organizer"), f"/api/campaigns/{cid}/goal/reset"
+    assert live(client, auth, cid)["total"] == "450000.00"
+    assert client.post(path, json={}, headers=auth("emp_a")).status_code == 403
+    r = client.post(path, json={}, headers=org)  # restart defaults to true
+    assert r.status_code == 200, r.text
+    lv = r.json()["live"]
+    assert lv["total"] == "0.00" and lv["goal_since"] is not None and lv["bonus_unlocked"] is False
+    sale(client, auth, cid, "emp_b", "1000")
+    s = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_b")).json()
+    assert s["progress"]["total"] == "1000.00" and s["progress"]["since"] == lv["goal_since"]
+    assert s["me"]["total"] == "151000.00" and s["me"]["tickets"] == 8  # personal totals untouched
+    lv = client.post(path, json={"restart": False}, headers=org).json()["live"]  # undo: count everything
+    assert lv["total"] == "451000.00" and lv["goal_since"] is None

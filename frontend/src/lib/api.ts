@@ -1,6 +1,6 @@
 import { API_BASE } from "./config";
 import { supabase } from "./supabase";
-import type { Draw, Eligible, Live, Me, Member, Receipt, Standings } from "./types";
+import type { Draw, Eligible, Live, Me, Member, Receipt, RulesInput, Standings } from "./types";
 
 /** The server answered and definitely did not apply the request (4xx with a Thai message). */
 export class ApiError extends Error {
@@ -71,6 +71,10 @@ export const api = {
     }),
   spin: (cid: string, prize_no: number) =>
     request<{ draw: Draw; live: Live }>(`${c(cid)}/spin`, { method: "POST", body: { prize_no } }),
+  setRules: (cid: string, rules: RulesInput) =>
+    request<{ live: Live }>(`${c(cid)}/rules`, { method: "PUT", body: rules }),
+  resetGoal: (cid: string, restart: boolean) =>
+    request<{ live: Live }>(`${c(cid)}/goal/reset`, { method: "POST", body: { restart } }),
   resetDraws: (cid: string) => request<{ cleared: number; live: Live }>(`${c(cid)}/draws/reset`, { method: "POST" }),
 };
 
