@@ -42,12 +42,12 @@ export default function App() {
   if (session === undefined) return <Centered><p className="muted">กำลังโหลด…</p></Centered>;
   if (!session) return <SignIn />;
   const meta = session.user.user_metadata ?? {};
-  const profile = { display_name: text(meta.display_name), team: text(meta.team) };
+  const profile = { display_name: text(meta.display_name) };
   return <Shell key={session.user.id} uid={session.user.id} email={session.user.email ?? ""} profile={profile} />;
 }
 
-/** Name and team the user typed when signing up (kept in Supabase Auth user metadata). */
-type Profile = { display_name: string; team: string };
+/** Name the user typed when signing up (kept in Supabase Auth user metadata). */
+type Profile = { display_name: string };
 
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
@@ -83,7 +83,6 @@ function SignIn() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [name, setName] = useState("");
-  const [team, setTeam] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -107,13 +106,13 @@ function SignIn() {
   const signUp = async () => {
     if (password.length < MIN_PASSWORD) return setError(`รหัสผ่านต้องมีอย่างน้อย ${MIN_PASSWORD} ตัวอักษร`);
     if (password !== confirm) return setError("รหัสผ่านทั้งสองช่องไม่ตรงกัน");
-    if (!name.trim() || !team.trim()) return setError("กรุณากรอกชื่อและทีม");
+    if (!name.trim()) return setError("กรุณากรอกชื่อที่แสดง");
     const { data, error: err } = await supabase.auth.signUp({
       email: email.trim(),
       password,
       options: {
         emailRedirectTo: window.location.origin + window.location.pathname,
-        data: { display_name: name.trim(), team: team.trim() }, // used to join the campaign on first sign-in
+        data: { display_name: name.trim() }, // used to join the campaign on first sign-in
       },
     });
     if (err) return setError(signUpErrorText(err));
@@ -164,7 +163,7 @@ function SignIn() {
             <label className="field-label" htmlFor="confirm">ยืนยันรหัสผ่าน</label>
             <input id="confirm" className="input" type="password" autoComplete="new-password" value={confirm}
               onChange={(e) => setConfirm(e.target.value)} required />
-            <NameTeamFields name={name} team={team} onName={setName} onTeam={setTeam} />
+            <NameField name={name} onName={setName} />
           </>
         )}
         {error && <p className="field-error" role="alert">{error}</p>}
@@ -201,63 +200,59 @@ function pickCampaign(me: Me, uid: string, current: string | null): string | nul
   return null;
 }
 
-function NameTeamFields({ name, team, onName, onTeam }: {
-  name: string; team: string; onName: (v: string) => void; onTeam: (v: string) => void;
-}) {
+function NameField({ name, onName }: { name: string; onName: (v: string) => void }) {
   return (
     <>
       <label className="field-label" htmlFor="dname">ชื่อที่แสดง</label>
       <input id="dname" className="input" autoComplete="name" maxLength={80} value={name} placeholder="เช่น สมหญิง ใจดี"
         onChange={(e) => onName(e.target.value)} required />
-      <label className="field-label" htmlFor="team">ทีม</label>
-      <input id="team" className="input" maxLength={60} value={team} placeholder="เช่น ทีมกรุงเทพฯ"
-        onChange={(e) => onTeam(e.target.value)} required />
     </>
   );
 }
 
 /**
- * Puts a signed-in employee into the current campaign. With the name and team from sign-up this happens
- * on its own; accounts without them (created before, or in the dashboard) fill them in once here.
+ * Puts a signed-in employee into the current campaign. With the name from sign-up this happens on its
+ * own; accounts without one (created before, or in the dashboard) type it once here.
+ * onJoined reloads the campaign list and says whether the campaign is now visible.
  */
-function JoinCampaign({ profile, onJoined }: { profile: Profile; onJoined: () => Promise<void> }) {
+function JoinCampaign({ profile, onJoined }: { profile: Profile; onJoined: () => Promise<boolean> }) {
   const [name, setName] = useState(profile.display_name);
-  const [team, setTeam] = useState(profile.team);
-  const [busy, setBusy] = useState(!!(profile.display_name && profile.team));
+  const [busy, setBusy] = useState(!!profile.display_name);
   const [error, setError] = useState<string | null>(null);
   const started = useRef(false);
 
-  const join = useCallback(async (n: string, t: string) => {
+  const join = useCallback(async (n: string) => {
     setBusy(true);
     setError(null);
     try {
-      await api.join(n, t); // idempotent, so retrying after a network error is safe
-      await onJoined();
+      await api.join(n); // idempotent, so retrying after a network error is safe
+      if (await onJoined()) return; // the campaign shows up and this screen goes away
+      setError("เข้าร่วมแล้ว แต่ยังโหลดแคมเปญไม่ได้ กรุณาลองอีกครั้ง หรือติดต่อผู้จัดกิจกรรม");
     } catch (e) {
       setError(errorText(e));
-      setBusy(false);
     }
+    setBusy(false);
   }, [onJoined]);
 
   useEffect(() => {
-    if (started.current || !profile.display_name || !profile.team) return;
+    if (started.current || !profile.display_name) return;
     started.current = true;
-    void join(profile.display_name, profile.team);
+    void join(profile.display_name);
   }, [join, profile]);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!busy && name.trim() && team.trim()) void join(name.trim(), team.trim());
+    if (!busy && name.trim()) void join(name.trim());
   };
 
   if (busy && !error) return <p className="muted">กำลังเข้าร่วมแคมเปญ…</p>;
   return (
     <form className="card" onSubmit={submit}>
       <h2 className="section-title">เข้าร่วมแคมเปญ</h2>
-      <p>กรอกชื่อและทีมของคุณ เพื่อให้แสดงในตารางอันดับและวงล้อ</p>
-      <NameTeamFields name={name} team={team} onName={setName} onTeam={setTeam} />
+      <p>กรอกชื่อของคุณ เพื่อให้แสดงในตารางอันดับและวงล้อ</p>
+      <NameField name={name} onName={setName} />
       {error && <p className="field-error" role="alert">{error}</p>}
-      <button className="btn btn-primary btn-xl" disabled={busy || !name.trim() || !team.trim()}>
+      <button className="btn btn-primary btn-xl" disabled={busy || !name.trim()}>
         {busy ? "กำลังเข้าร่วม…" : "เข้าร่วม"}
       </button>
     </form>
@@ -270,7 +265,7 @@ function Shell({ uid, email, profile }: { uid: string; email: string; profile: P
   const [cid, setCid] = useState<string | null>(null);
   const [route] = useHashRoute();
 
-  const loadMe = useCallback(async () => {
+  const loadMe = useCallback(async (): Promise<Me | null> => {
     try {
       const m = await api.me();
       setMe(m);
@@ -280,11 +275,14 @@ function Shell({ uid, email, profile }: { uid: string; email: string; profile: P
         if (next) chosenCampaign.set(uid, next); // keep this tab on the same campaign across reloads
         return next;
       });
+      return m;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) await supabase.auth.signOut();
       setError(errorText(e));
+      return null;
     }
   }, [uid]);
+  const afterJoin = useCallback(async () => ((await loadMe())?.campaigns.length ?? 0) > 0, [loadMe]);
   useEffect(() => {
     void loadMe();
   }, [loadMe]);
@@ -318,7 +316,7 @@ function Shell({ uid, email, profile }: { uid: string; email: string; profile: P
       <div className="app">
         <TopBar email={email} />
         <main className="main stack">
-          {mustJoin ? <JoinCampaign profile={profile} onJoined={loadMe} /> : <CampaignPicker me={me} onPick={choose} />}
+          {mustJoin ? <JoinCampaign profile={profile} onJoined={afterJoin} /> : <CampaignPicker me={me} onPick={choose} />}
         </main>
       </div>
     );
@@ -398,7 +396,9 @@ function CampaignSwitch({ me, campaign, onPick }: { me: Me; campaign: Campaign; 
       ) : (
         <strong className="campaign-name">{campaign.name}</strong>
       )}
-      {campaign.is_member && campaign.display_name && <span className="small muted who-line">{campaign.display_name} · {campaign.team}</span>}
+      {campaign.is_member && campaign.display_name && (
+        <span className="small muted who-line">{campaign.display_name}{campaign.team ? ` · ${campaign.team}` : ""}</span>
+      )}
     </div>
   );
 }

@@ -119,13 +119,14 @@ def test_employee_joins_the_current_campaign_themselves(client, auth, users, cam
     campaign()  # an older campaign is not the current one
     cid = campaign({"emp_a": []})
     out, org = auth("outsider"), auth("organizer")
-    assert client.post("/api/join", json={"display_name": "คนใหม่", "team": "ทีมใหม่"}).status_code == 401
-    assert client.post("/api/join", json={"display_name": " ", "team": "ทีมใหม่"}, headers=out).status_code == 422
-    r = client.post("/api/join", json={"display_name": " คนใหม่ ", "team": "ทีมใหม่"}, headers=out)
+    assert client.post("/api/join", json={"display_name": "คนใหม่"}).status_code == 401
+    assert client.post("/api/join", json={"display_name": " "}, headers=out).status_code == 422
+    r = client.post("/api/join", json={"display_name": " คนใหม่ "}, headers=out)  # no team needed
     assert r.status_code == 200, r.text
     assert r.json() == {"campaign_id": cid}
+    # the backend can read the new membership back even though every table has RLS on (db/005)
     mine = client.get("/api/me", headers=out).json()["campaigns"]
-    assert [(c["id"], c["is_member"], c["display_name"], c["team"]) for c in mine] == [(cid, True, "คนใหม่", "ทีมใหม่")]
+    assert [(c["id"], c["is_member"], c["display_name"], c["team"]) for c in mine] == [(cid, True, "คนใหม่", "")]
     sale(client, auth, cid, "outsider", "100")
     # joining again is harmless and keeps the name the organizer set
     client.put(f"/api/campaigns/{cid}/members/{users['outsider']['id']}", json={"display_name": "ชื่อจริง", "team": "ทีมจริง"},

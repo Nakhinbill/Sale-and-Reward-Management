@@ -1,7 +1,7 @@
 """FastAPI app for the Thai sales lucky draw.
 
 Contract: db/001_lucky_draw_fresh.sql + db/002_reset_draws.sql + db/003_draw_exclusions.sql +
-db/004_self_join.sql. Writes go only through lucky_draw.new_campaign / set_member / record_sale / spin /
+db/004_self_join.sql + db/005_rls_and_optional_team.sql. Writes go only through lucky_draw.new_campaign / set_member / record_sale / spin /
 reset_draws / set_excluded / join_current; reads use the lucky_draw tables and views. Every campaign route checks that the
 verified caller is enrolled in the campaign or is an organizer.
 """
@@ -43,7 +43,7 @@ class CampaignIn(Body):
 
 class MemberIn(Body):
     display_name: str = Field(min_length=1, max_length=80)
-    team: str = Field(min_length=1, max_length=60)
+    team: str = Field(default="", max_length=60)  # optional since db/005_rls_and_optional_team.sql
 
 
 class SaleIn(Body):
@@ -307,8 +307,8 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
 
     @app.post("/api/join")
     def join(body: MemberIn, actor: uuid.UUID = Depends(actor_id)):
-        """Enroll the caller in the current campaign (db/004_self_join.sql). Idempotent: an existing
-        membership keeps its name and team."""
+        """Enroll the caller in the current campaign (db/004_self_join.sql). The team is optional and
+        usually left out. Idempotent: an existing membership keeps its name and team."""
 
         def q(conn):
             return conn.execute(

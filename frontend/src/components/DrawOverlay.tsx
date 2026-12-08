@@ -102,7 +102,7 @@ export function DrawOverlay({ uid, cid, isMember }: { uid: string; cid: string; 
             <div className={`winner-card ${reduced ? "" : "pop"}`}>
               <p className="winner-kicker">ผู้โชคดี</p>
               <p className="winner-name">{active.winner_name}</p>
-              <p className="winner-team">{active.winner_team}</p>
+              {active.winner_team && <p className="winner-team">{active.winner_team}</p>}
               <p className="winner-prize">ได้รับเงินรางวัล {baht(String(active.prize_baht))}</p>
             </div>
           ) : (
