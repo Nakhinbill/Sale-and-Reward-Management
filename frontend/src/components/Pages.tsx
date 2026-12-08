@@ -56,14 +56,13 @@ export function LeaderboardTable({ rows, limit }: { rows: StandingRow[]; limit?:
 
 function BoardRow({ r }: { r: StandingRow }) {
   return (
-    <tr className={`${r.rank <= 2 ? `top top-${r.rank}` : ""} ${r.is_me ? "is-me" : ""} ${r.excluded ? "is-out" : ""}`}>
+    <tr className={`${r.rank <= 2 ? `top top-${r.rank}` : ""} ${r.is_me ? "is-me" : ""}`}>
       <td>
         <span className="rank" aria-label={`อันดับ ${r.rank}`}>{r.rank}</span>
       </td>
       <td className="who">
         <span className="who-name">{r.display_name}</span>
         {r.is_me && <span className="me-tag">คุณ</span>}
-        {r.excluded && <span className="out-tag" title="ไม่อยู่ในวงล้อ และไม่นับรวมในยอดรวมทีม">ไม่ร่วมลุ้น</span>}
         {r.team && <span className="who-team">{r.team}</span>}
       </td>
       <td className="num">{baht(r.total)}</td>

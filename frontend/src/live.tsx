@@ -93,7 +93,7 @@ export function LiveProvider({ cid, children }: { cid: string; children: ReactNo
   }, [live, announced]);
 
   const version = live
-    ? `${live.sales_count}|${live.member_count}|${live.frozen_at}|${live.draws.length}|${live.excluded_count}|${live.next.remaining_eligible}|${JSON.stringify(live.rules)}|${live.goal_since}`
+    ? `${live.sales_count}|${live.sales_sum}|${live.member_count}|${live.frozen_at}|${live.draws.length}|${live.excluded_count}|${live.next.remaining_eligible}|${JSON.stringify(live.rules)}|${live.goal_since}`
     : "";
 
   const value = useMemo<LiveValue>(

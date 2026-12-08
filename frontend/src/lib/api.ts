@@ -1,6 +1,6 @@
 import { API_BASE } from "./config";
 import { supabase } from "./supabase";
-import type { Draw, Eligible, Live, Me, Member, Receipt, RulesInput, Standings } from "./types";
+import type { Draw, Eligible, Live, Me, Member, MemberSales, Receipt, RulesInput, Standings } from "./types";
 
 /** The server answered and definitely did not apply the request (4xx with a Thai message). */
 export class ApiError extends Error {
@@ -57,6 +57,23 @@ export const api = {
   members: (cid: string) => request<{ members: Member[] }>(`${c(cid)}/members`),
   setMember: (cid: string, userId: string, display_name: string, team: string) =>
     request<unknown>(`${c(cid)}/members/${encodeURIComponent(userId)}`, { method: "PUT", body: { display_name, team } }),
+  /** Organizer: create a sign-in account, add it to the campaign, optionally with an opening sale. */
+  createAccount: (cid: string, body: { email: string; password: string; display_name: string; team: string; amount: string | null }) =>
+    request<MemberSales & { email: string; live: Live }>(`${c(cid)}/accounts`, { method: "POST", body }),
+  memberSales: (cid: string, userId: string) =>
+    request<MemberSales>(`${c(cid)}/members/${encodeURIComponent(userId)}/sales`),
+  /** Organizer: set one receipt's amount, or add it for that person with a new request id. Retry-safe. */
+  setMemberSale: (cid: string, userId: string, request_id: string, amount: string) =>
+    request<MemberSales & { live: Live }>(
+      `${c(cid)}/members/${encodeURIComponent(userId)}/sales/${encodeURIComponent(request_id)}`,
+      { method: "PUT", body: { amount } },
+    ),
+  /** Organizer: delete one receipt. Retry-safe. */
+  deleteMemberSale: (cid: string, userId: string, request_id: string) =>
+    request<MemberSales & { live: Live }>(
+      `${c(cid)}/members/${encodeURIComponent(userId)}/sales/${encodeURIComponent(request_id)}`,
+      { method: "DELETE" },
+    ),
   recordSale: (cid: string, request_id: string, amount: string) =>
     request<{ receipt: Receipt }>(`${c(cid)}/sales`, { method: "POST", body: { request_id, amount } }),
   mySales: (cid: string) => request<{ receipts: Receipt[] }>(`${c(cid)}/sales/mine`),

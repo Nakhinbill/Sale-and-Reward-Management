@@ -1,8 +1,9 @@
 """FastAPI app for the Thai sales lucky draw.
 
 Contract: db/001_lucky_draw_fresh.sql + db/002_reset_draws.sql + db/003_draw_exclusions.sql +
-db/004_self_join.sql + db/005_rls_and_optional_team.sql + db/006_flexible_rules.sql. Writes go only through
-lucky_draw.new_campaign / set_member / record_sale / spin / reset_draws / set_excluded / join_current / set_rules;
+db/004_self_join.sql + db/005_rls_and_optional_team.sql + db/006_flexible_rules.sql + db/007_admin_sales.sql.
+Writes go only through lucky_draw.new_campaign / set_member / record_sale / spin / reset_draws / set_excluded /
+join_current / set_rules / reset_goal / admin_set_sale;
 reads use the lucky_draw tables and views. Every campaign route checks that the verified caller is enrolled in
 the campaign or is an organizer.
 """
@@ -10,6 +11,7 @@ the campaign or is an organizer.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -25,10 +27,11 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .accounts import AuthAdmin, SupabaseAuthAdmin
 from .auth import AuthError, TokenVerifier
 from .config import Settings, load_settings
 from .db import check_login, make_pool
-from .errors import ApiError, from_db
+from .errors import CONTRACT_ERRORS, ApiError, from_db
 from .money import money, parse_amount, ticket_window
 
 log = logging.getLogger("lucky_draw")
@@ -59,6 +62,54 @@ class SaleIn(Body):
         if parse_amount(value) is None:
             raise ValueError("amount must be a positive baht value with at most two decimals")
         return value
+
+
+class AdminSaleIn(Body):
+    amount: str = Field(min_length=1, max_length=32)
+
+    @field_validator("amount")
+    @classmethod
+    def _amount(cls, value: str) -> str:
+        return _baht_text(value)  # type: ignore[return-value]
+
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class AccountIn(Body):
+    """Organizer creates a sign-in account for someone and puts them in the campaign."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)  # keep the password exactly as typed
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=6, max_length=72)  # Supabase Auth: at least 6; bcrypt reads 72 bytes
+    display_name: str = Field(min_length=1, max_length=80)
+    team: str = Field(default="", max_length=60)
+    amount: str | None = Field(default=None, max_length=32)  # optional opening sale
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not EMAIL_RE.match(value):
+            raise ValueError("invalid e-mail address")
+        return value
+
+    @field_validator("display_name", "team")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("display_name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if not value:
+            raise ValueError("display name is required")
+        return value
+
+    @field_validator("amount")
+    @classmethod
+    def _amount(cls, value: str | None) -> str | None:
+        return _baht_text(value.strip() if value else None, optional=True)
 
 
 class SpinIn(Body):
@@ -123,6 +174,7 @@ def receipt_out(row: dict) -> dict:
         "request_id": str(row["request_id"]),
         "amount": money(row["amount"]),
         "recorded_at": iso(row["recorded_at"]),
+        "edited_at": iso(row.get("edited_at")),  # set when an organizer changed the amount (db/007)
     }
 
 
@@ -257,9 +309,12 @@ def next_action(server_time: datetime, rules: dict, draws: list[dict], remaining
 
 
 # --------------------------------------------------------------------------- app factory
-def create_app(settings: Settings | None = None, verifier: TokenVerifier | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, verifier: TokenVerifier | None = None,
+               accounts: AuthAdmin | None = None) -> FastAPI:
     settings = settings or load_settings()
     verifier = verifier or TokenVerifier(settings.supabase_url, settings.supabase_jwt_secret)
+    if accounts is None and settings.supabase_secret_key:
+        accounts = SupabaseAuthAdmin(settings.supabase_url, settings.supabase_secret_key)
     pool: ConnectionPool = make_pool(settings.database_url, settings.db_pool_max)
 
     @asynccontextmanager
@@ -278,7 +333,7 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
         app.add_middleware(
             CORSMiddleware,
             allow_origins=list(settings.cors_origins),
-            allow_methods=["GET", "POST", "PUT"],
+            allow_methods=["GET", "POST", "PUT", "DELETE"],
             allow_headers=["Authorization", "Content-Type"],
             max_age=600,
         )
@@ -483,22 +538,137 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
 
         return {"receipts": [receipt_out(r) for r in run(q)]}
 
+    def member_sales(conn: psycopg.Connection, campaign_id: uuid.UUID, employee_id: uuid.UUID) -> dict:
+        person = conn.execute(
+            """
+            select s.user_id, s.display_name, s.team, s.total, s.tickets, s.excluded
+            from lucky_draw.standings s where s.campaign_id = %(c)s and s.user_id = %(e)s
+            """,
+            {"c": campaign_id, "e": employee_id},
+        ).fetchone()
+        if person is None:
+            raise ApiError(404, "unknown_account", "ไม่พบพนักงานคนนี้ในแคมเปญ")
+        receipts = conn.execute(
+            """
+            select campaign_id, request_id, amount, recorded_at, edited_at from lucky_draw.sales
+            where campaign_id = %(c)s and user_id = %(e)s order by recorded_at desc, request_id
+            """,
+            {"c": campaign_id, "e": employee_id},
+        ).fetchall()
+        return {
+            "member": {
+                "user_id": str(person["user_id"]),
+                "display_name": person["display_name"],
+                "team": person["team"],
+                "total": money(person["total"]),
+                "tickets": int(person["tickets"]),
+                "excluded": person["excluded"],
+            },
+            "receipts": [receipt_out(r) for r in receipts],
+        }
+
+    @app.get("/api/campaigns/{campaign_id}/members/{employee_id}/sales")
+    def get_member_sales(campaign_id: uuid.UUID, employee_id: uuid.UUID, actor: uuid.UUID = Depends(actor_id)):
+        """Organizer: one person's receipts, newest first, with their total and tickets."""
+
+        def q(conn):
+            access(conn, actor, campaign_id, "organizer")
+            return member_sales(conn, campaign_id, employee_id)
+
+        return run(q)
+
+    def admin_set_sale(campaign_id: uuid.UUID, employee_id: uuid.UUID, request_id: uuid.UUID,
+                       actor: uuid.UUID, amount: Decimal | None) -> dict:
+        def q(conn):
+            access(conn, actor, campaign_id, "organizer")
+            conn.execute(
+                "select lucky_draw.admin_set_sale(%(a)s::uuid, %(c)s::uuid, %(e)s::uuid, %(r)s::uuid, %(v)s::numeric)",
+                {"a": actor, "c": campaign_id, "e": employee_id, "r": request_id, "v": amount},
+            )
+            return {**member_sales(conn, campaign_id, employee_id), "live": live_state(conn, campaign_id)}
+
+        return run(q)
+
+    @app.put("/api/campaigns/{campaign_id}/members/{employee_id}/sales/{request_id}")
+    def put_member_sale(campaign_id: uuid.UUID, employee_id: uuid.UUID, request_id: uuid.UUID, body: AdminSaleIn,
+                        actor: uuid.UUID = Depends(actor_id)):
+        """Organizer: set the amount of one receipt, or add it (new request_id) for that person. Idempotent."""
+        return admin_set_sale(campaign_id, employee_id, request_id, actor, parse_amount(body.amount))
+
+    @app.delete("/api/campaigns/{campaign_id}/members/{employee_id}/sales/{request_id}")
+    def delete_member_sale(campaign_id: uuid.UUID, employee_id: uuid.UUID, request_id: uuid.UUID,
+                           actor: uuid.UUID = Depends(actor_id)):
+        """Organizer: delete one receipt. Deleting it again is a no-op."""
+        return admin_set_sale(campaign_id, employee_id, request_id, actor, None)
+
+    @app.post("/api/campaigns/{campaign_id}/accounts", status_code=201)
+    def create_account(campaign_id: uuid.UUID, body: AccountIn, actor: uuid.UUID = Depends(actor_id)):
+        """Organizer: create a sign-in account (e-mail + password, confirmed at once), put it in this campaign
+        and optionally record an opening sale for it. The person can change the password later themselves.
+        Not idempotent across retries: repeating it after a lost reply answers email_exists, and the roster
+        shows whether the first call went through."""
+        if accounts is None:
+            raise ApiError(409, "accounts_disabled",
+                           "เซิร์ฟเวอร์ยังไม่ได้ตั้งค่า SUPABASE_SECRET_KEY จึงสร้างบัญชีจากแอปไม่ได้ "
+                           "ให้พนักงานสมัครเองที่หน้าเข้าสู่ระบบ หรือสร้างใน Supabase Dashboard")
+        amount = parse_amount(body.amount) if body.amount else None
+
+        def check(conn):  # fail before creating an account we couldn't enroll
+            camp = access(conn, actor, campaign_id, "organizer")
+            if camp["frozen_at"] is not None:
+                raise ApiError(*CONTRACT_ERRORS["Campaign unavailable for changes"])
+
+        run(check)
+        new_id = accounts.create_user(body.email, body.password, body.display_name)
+        log.info("organizer %s created account %s", actor, new_id)
+
+        def enroll(conn):
+            conn.execute(
+                "select lucky_draw.set_member(%(a)s::uuid, %(c)s::uuid, %(e)s::uuid, %(n)s::text, %(t)s::text)",
+                {"a": actor, "c": campaign_id, "e": new_id, "n": body.display_name, "t": body.team},
+            )
+            if amount is not None:
+                conn.execute(
+                    "select lucky_draw.admin_set_sale(%(a)s::uuid, %(c)s::uuid, %(e)s::uuid, %(r)s::uuid, %(v)s::numeric)",
+                    {"a": actor, "c": campaign_id, "e": new_id, "r": uuid.uuid4(), "v": amount},
+                )
+            return {**member_sales(conn, campaign_id, new_id), "live": live_state(conn, campaign_id)}
+
+        try:
+            return {"email": body.email, **run(enroll)}
+        except ApiError as exc:
+            # The account exists now. Its display name is in its metadata, so it still joins the current
+            # campaign by itself on first sign-in.
+            raise ApiError(409, "account_not_enrolled",
+                           f"สร้างบัญชี {body.email} แล้ว แต่ยังเพิ่มเข้าแคมเปญไม่ได้ ({exc.message}) "
+                           "พนักงานจะเข้าร่วมแคมเปญเองเมื่อเข้าสู่ระบบครั้งแรก")
+
     @app.get("/api/campaigns/{campaign_id}/standings")
     def standings(campaign_id: uuid.UUID, actor: uuid.UUID = Depends(actor_id)):
         def q(conn):
             camp = access(conn, actor, campaign_id, "reader")
+            # The leaderboard leaves out people taken out of the wheel (ไม่ร่วมลุ้น) and ranks the rest among
+            # themselves, so the numbering has no gaps. The caller's own card still works if they are out.
             rows = conn.execute(
                 """
-                select s.user_id, s.display_name, s.team, s.total, s.tickets, s.seller_rank, s.excluded
-                from lucky_draw.standings s where s.campaign_id = %(c)s
-                order by s.seller_rank, s.display_name, s.user_id
+                select s.user_id, s.display_name, s.team, s.total, s.tickets, s.excluded,
+                       rank() over (order by s.total desc) as board_rank
+                from lucky_draw.standings s where s.campaign_id = %(c)s and not s.excluded
+                order by board_rank, s.display_name, s.user_id
                 """,
                 {"c": campaign_id},
             ).fetchall()
-            return camp, rows, load_rules(conn, campaign_id)
+            me_row = conn.execute(
+                """
+                select s.total, s.tickets, s.excluded from lucky_draw.standings s
+                where s.campaign_id = %(c)s and s.user_id = %(a)s
+                """,
+                {"c": campaign_id, "a": actor},
+            ).fetchone()
+            return camp, rows, me_row, load_rules(conn, campaign_id)
 
-        camp, rows, rules = run(q)
-        me_row = next((r for r in rows if r["user_id"] == actor), None)
+        camp, rows, me_row, rules = run(q)
+        board_rank = next((int(r["board_rank"]) for r in rows if r["user_id"] == actor), None)
         me_out = None
         if me_row:
             tickets = int(me_row["tickets"])
@@ -507,7 +677,7 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
             me_out = {
                 "total": money(me_row["total"]),
                 "tickets": tickets,
-                "rank": int(me_row["seller_rank"]),
+                "rank": board_rank,  # None when taken out of the wheel (not on the leaderboard)
                 "next_ticket_at": money(upcoming),
                 "remaining_to_next": money(upcoming - me_row["total"]),
                 "step_progress": float(min(max((me_row["total"] - reached) / span, 0), 1)),
@@ -522,7 +692,7 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
                     "team": r["team"],
                     "total": money(r["total"]),
                     "tickets": int(r["tickets"]),
-                    "rank": int(r["seller_rank"]),
+                    "rank": int(r["board_rank"]),
                     "is_me": r["user_id"] == actor,
                     "excluded": r["excluded"],
                 }
@@ -537,6 +707,7 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
             """
             select clock_timestamp() as server_time, c.frozen_at,
                    (select count(*) from lucky_draw.sales s where s.campaign_id = c.id) as sales_count,
+                   (select coalesce(sum(s.amount), 0) from lucky_draw.sales s where s.campaign_id = c.id) as sales_sum,
                    (select count(*) from lucky_draw.members m where m.campaign_id = c.id) as member_count,
                    (select count(*) from lucky_draw.excluded x where x.campaign_id = c.id) as excluded_count
             from lucky_draw.campaigns c
@@ -555,6 +726,7 @@ def create_app(settings: Settings | None = None, verifier: TokenVerifier | None 
             "total": money(rules["total"]),
             "goal_since": iso(rules["goal_since"]),
             "sales_count": int(head["sales_count"]),
+            "sales_sum": money(head["sales_sum"]),  # every receipt, so an organizer's edit changes it too
             "member_count": int(head["member_count"]),
             "excluded_count": int(head["excluded_count"]),
             "rules": rules_out(rules),

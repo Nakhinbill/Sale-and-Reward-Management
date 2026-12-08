@@ -31,6 +31,7 @@ class Settings:
     supabase_jwt_secret: str | None
     cors_origins: tuple[str, ...]
     db_pool_max: int = 10
+    supabase_secret_key: str | None = None  # server only; lets organizers create accounts (app/accounts.py)
 
 
 def load_settings() -> Settings:
@@ -48,4 +49,5 @@ def load_settings() -> Settings:
         supabase_jwt_secret=os.environ.get("SUPABASE_JWT_SECRET") or None,
         cors_origins=origins,
         db_pool_max=int(os.environ.get("DB_POOL_MAX", "10")),
+        supabase_secret_key=os.environ.get("SUPABASE_SECRET_KEY") or None,
     )

@@ -351,7 +351,7 @@ function Shell({ uid, email, profile }: { uid: string; email: string; profile: P
           {active === "board" && <LeaderboardPage cid={campaign.id} />}
           {active === "receipts" && <ReceiptsPage cid={campaign.id} />}
           {active === "results" && <ResultsPage />}
-          {active === "admin" && <AdminPage campaign={campaign} myId={uid} />}
+          {active === "admin" && <AdminPage campaign={campaign} />}
         </main>
         <nav className="tabs" aria-label="เมนู">
           {tabs.map((t) => (
@@ -378,11 +378,84 @@ function TopBar({ email, children }: { email: string; children?: React.ReactNode
           <div className="account-menu">
             <p className="small">{email}</p>
             {AUTH_MODE_LABEL && <p className="mock-badge">{AUTH_MODE_LABEL}</p>}
+            <ChangePassword />
             <button className="btn btn-ghost" onClick={() => void supabase.auth.signOut()}>ออกจากระบบ</button>
           </div>
         </details>
       </div>
     </header>
+  );
+}
+
+/** Thai message for a failed password change, keyed on Supabase Auth's error codes. */
+function passwordErrorText(err: { code?: string }): string {
+  switch (err.code) {
+    case "same_password":
+      return "รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านเดิม";
+    case "weak_password":
+      return "รหัสผ่านไม่ปลอดภัยพอ กรุณาตั้งรหัสผ่านที่ยาวและเดายากขึ้น";
+    case "reauthentication_needed":
+    case "session_not_found":
+      return "กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่ ก่อนเปลี่ยนรหัสผ่าน";
+  }
+  return "เปลี่ยนรหัสผ่านไม่สำเร็จ กรุณาลองใหม่";
+}
+
+/** Signed-in user sets a new password: type it twice, save. The current session stays signed in. */
+function ChangePassword() {
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const close = () => {
+    setOpen(false);
+    setPassword("");
+    setConfirm("");
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    if (password.length < MIN_PASSWORD) return setMsg({ ok: false, text: `รหัสผ่านต้องมีอย่างน้อย ${MIN_PASSWORD} ตัวอักษร` });
+    if (password !== confirm) return setMsg({ ok: false, text: "รหัสผ่านทั้งสองช่องไม่ตรงกัน" });
+    setBusy(true);
+    setMsg(null);
+    try {
+      const { error } = await supabase.auth.updateUser({ password });
+      if (error) return setMsg({ ok: false, text: passwordErrorText(error) });
+      close();
+      setMsg({ ok: true, text: "เปลี่ยนรหัสผ่านแล้ว ครั้งหน้าใช้รหัสผ่านใหม่เข้าสู่ระบบ" });
+    } catch {
+      setMsg({ ok: false, text: "เปลี่ยนรหัสผ่านไม่สำเร็จ กรุณาลองใหม่" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <>
+        {msg?.ok && <p className="field-ok small" role="status">{msg.text}</p>}
+        <button className="btn btn-ghost" onClick={() => (setOpen(true), setMsg(null))}>เปลี่ยนรหัสผ่าน</button>
+      </>
+    );
+  }
+  return (
+    <form className="change-password" onSubmit={submit} noValidate>
+      <label className="field-label" htmlFor="new-password">รหัสผ่านใหม่</label>
+      <input id="new-password" className="input" type="password" autoComplete="new-password" autoFocus value={password}
+        onChange={(e) => (setPassword(e.target.value), setMsg(null))} />
+      <label className="field-label" htmlFor="new-password-2">พิมพ์รหัสผ่านใหม่อีกครั้ง</label>
+      <input id="new-password-2" className="input" type="password" autoComplete="new-password" value={confirm}
+        onChange={(e) => (setConfirm(e.target.value), setMsg(null))} />
+      {msg && !msg.ok && <p className="field-error" role="alert">{msg.text}</p>}
+      <div className="row">
+        <button className="btn btn-dark btn-sm" disabled={busy || !password || !confirm}>{busy ? "กำลังบันทึก…" : "บันทึกรหัสผ่าน"}</button>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => (close(), setMsg(null))}>ยกเลิก</button>
+      </div>
+    </form>
   );
 }
 

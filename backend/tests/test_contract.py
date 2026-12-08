@@ -553,3 +553,67 @@ def test_browser_roles_cannot_reset_goal(cluster):
             r = conn.execute("select has_function_privilege(%(r)s,'lucky_draw.reset_goal(uuid,uuid,boolean)','execute')",
                              {"r": role}).fetchone()
             assert r == (False,), role
+
+
+# ------------------------------------------------------------------ organizer edits sales (db/007_admin_sales.sql)
+def admin_sale(db, cid, key, req, amount, actor=None):
+    return db.one("select * from lucky_draw.admin_set_sale(%s,%s,%s,%s,%s::numeric)",
+                  (actor or db.org, cid, db.users[key]["uuid"], req, Decimal(amount) if amount else None))
+
+
+def test_organizer_changes_adds_and_deletes_sales(db):
+    cid = db.campaign({"emp_a": [], "emp_b": ["10000"]})
+    req = db.sale(cid, "emp_a", "30000")["request_id"]
+    assert db.standing(cid, "emp_a")["tickets"] == 1
+    changed = admin_sale(db, cid, "emp_a", req, "43000")
+    assert changed["amount"] == Decimal("43000") and changed["edited_at"] is not None
+    s = db.standing(cid, "emp_a")
+    assert (s["total"], s["tickets"]) == (Decimal("43000"), 2)
+    assert db.progress(cid)["total"] == Decimal("53000")
+    assert admin_sale(db, cid, "emp_a", req, "43000")["edited_at"] == changed["edited_at"]  # same amount: no-op
+    added = uuid.uuid4()
+    assert admin_sale(db, cid, "emp_a", added, "5000.50")["edited_at"] is None
+    assert admin_sale(db, cid, "emp_a", added, "5000.50")["amount"] == Decimal("5000.50")  # retry: still one
+    assert db.standing(cid, "emp_a")["total"] == Decimal("48000.50")
+    assert admin_sale(db, cid, "emp_a", req, None)["request_id"] is None
+    assert admin_sale(db, cid, "emp_a", req, None)["request_id"] is None  # deleting again is a no-op
+    assert db.standing(cid, "emp_a")["total"] == Decimal("5000.50")
+    with db.connect() as conn:
+        log = conn.execute("select old_amount, new_amount, changed_by from lucky_draw.sale_changes "
+                           "where campaign_id=%s order by id", (cid,)).fetchall()
+    assert [(r["old_amount"], r["new_amount"]) for r in log] == [
+        (Decimal("30000"), Decimal("43000")), (None, Decimal("5000.50")), (Decimal("43000"), None)]
+    assert {r["changed_by"] for r in log} == {db.org}
+
+
+def test_admin_set_sale_validation_and_access(db, users):
+    cid = db.campaign({"emp_a": ["100"]})
+    with raises_db("Organizer required"):
+        admin_sale(db, cid, "emp_a", uuid.uuid4(), "1", actor=users["emp_a"]["uuid"])
+    with raises_db("Use at most two decimal places"):
+        admin_sale(db, cid, "emp_a", uuid.uuid4(), "1.005")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        admin_sale(db, cid, "emp_a", uuid.uuid4(), "-5")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):  # not a member of this campaign
+        admin_sale(db, cid, "emp_b", uuid.uuid4(), "1")
+    with pytest.raises(psycopg.errors.NoDataFound):
+        admin_sale(db, uuid.uuid4(), "emp_a", uuid.uuid4(), "1")
+
+
+def test_saved_draw_keeps_its_pool_when_a_sale_is_changed(db):
+    cid = db.campaign({"emp_a": [], "emp_b": ["25000"]})
+    req = db.sale(cid, "emp_a", "100000")["request_id"]
+    d = db.spin(cid, 1)
+    admin_sale(db, cid, "emp_a", req, None)
+    pool = db.one("select pool from lucky_draw.draws where id=%s", (d["id"],))["pool"]
+    assert {p["tickets"] for p in pool} == {5, 1}
+
+
+def test_browser_roles_cannot_edit_sales(cluster):
+    with psycopg.connect(cluster.dsn(), autocommit=True) as conn:
+        for role in ("anon", "authenticated", "public"):
+            r = conn.execute(
+                """select has_function_privilege(%(r)s,'lucky_draw.admin_set_sale(uuid,uuid,uuid,uuid,numeric)','execute'),
+                          has_table_privilege(%(r)s,'lucky_draw.sale_changes','select')""",
+                {"r": role}).fetchone()
+            assert r == (False, False), role
