@@ -2,67 +2,73 @@ import { useEffect, useState } from "react";
 import { api, errorText } from "../lib/api";
 import { parseTs } from "../lib/clock";
 import { baht } from "../lib/money";
-import type { Receipt, Standings } from "../lib/types";
-import { useLive, useServerNow } from "../live";
+import type { Receipt, StandingRow } from "../lib/types";
+import { useLive, useServerNow, useStandings } from "../live";
 import { prizeLabel } from "./DrawOverlay";
 import { BonusCard } from "./Meters";
 import { fmtTime } from "./SalesPage";
 
 /** Individual leaderboard across all teams with shared ranks. Top two and your row stand out. */
 export function LeaderboardPage({ cid }: { cid: string }) {
-  const { version } = useLive();
-  const [data, setData] = useState<Standings | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    api.standings(cid).then(
-      (s) => alive && (setData(s), setError(null)),
-      (e) => alive && setError(errorText(e)),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [cid, version]);
-
+  const { data, error } = useStandings(cid);
   if (!data) return <p className="muted center">{error ?? "กำลังโหลด…"}</p>;
   return (
     <div className="stack">
       <section className="card">
         <h2 className="section-title">อันดับยอดขายรายบุคคล</h2>
         <p className="muted small">รวมทุกทีม · ยอดเท่ากันได้อันดับเดียวกัน</p>
-        {data.rows.length === 0 ? (
-          <p className="muted">ยังไม่มีรายชื่อในแคมเปญ</p>
-        ) : (
-          <table className="board">
-            <thead>
-              <tr>
-                <th scope="col">อันดับ</th>
-                <th scope="col">ชื่อ / ทีม</th>
-                <th scope="col" className="num">ยอดขาย</th>
-                <th scope="col" className="num">ตั๋ว</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.rows.map((r) => (
-                <tr key={r.user_id} className={`${r.rank <= 2 ? `top top-${r.rank}` : ""} ${r.is_me ? "is-me" : ""}`}>
-                  <td>
-                    <span className="rank" aria-label={`อันดับ ${r.rank}`}>{r.rank}</span>
-                  </td>
-                  <td className="who">
-                    <span className="who-name">{r.display_name}</span>
-                    {r.is_me && <span className="me-tag">คุณ</span>}
-                    {r.team && <span className="who-team">{r.team}</span>}
-                  </td>
-                  <td className="num">{baht(r.total)}</td>
-                  <td className="num">{r.tickets}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        <LeaderboardTable rows={data.rows} />
       </section>
       <BonusCard progress={data.progress} />
     </div>
+  );
+}
+
+/**
+ * The ranking table. With `limit`, shows only the first rows, plus the signed-in user's own row (after a
+ * gap marker) when it falls below the cut.
+ */
+export function LeaderboardTable({ rows, limit }: { rows: StandingRow[]; limit?: number }) {
+  if (rows.length === 0) return <p className="muted">ยังไม่มีรายชื่อในแคมเปญ</p>;
+  const shown = limit ? rows.slice(0, limit) : rows;
+  const mine = limit ? rows.slice(limit).find((r) => r.is_me) : undefined;
+  return (
+    <table className="board">
+      <thead>
+        <tr>
+          <th scope="col">อันดับ</th>
+          <th scope="col">ชื่อ / ทีม</th>
+          <th scope="col" className="num">ยอดขาย</th>
+          <th scope="col" className="num">ตั๋ว</th>
+        </tr>
+      </thead>
+      <tbody>
+        {shown.map((r) => <BoardRow key={r.user_id} r={r} />)}
+        {mine && (
+          <>
+            <tr className="board-gap" aria-hidden="true"><td colSpan={4}>⋯</td></tr>
+            <BoardRow r={mine} />
+          </>
+        )}
+      </tbody>
+    </table>
+  );
+}
+
+function BoardRow({ r }: { r: StandingRow }) {
+  return (
+    <tr className={`${r.rank <= 2 ? `top top-${r.rank}` : ""} ${r.is_me ? "is-me" : ""}`}>
+      <td>
+        <span className="rank" aria-label={`อันดับ ${r.rank}`}>{r.rank}</span>
+      </td>
+      <td className="who">
+        <span className="who-name">{r.display_name}</span>
+        {r.is_me && <span className="me-tag">คุณ</span>}
+        {r.team && <span className="who-team">{r.team}</span>}
+      </td>
+      <td className="num">{baht(r.total)}</td>
+      <td className="num">{r.tickets}</td>
+    </tr>
   );
 }
 

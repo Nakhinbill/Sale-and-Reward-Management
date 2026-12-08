@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { api, errorText } from "../lib/api";
+import { useMemo, type ReactNode } from "react";
 import { parseTs } from "../lib/clock";
 import { baht } from "../lib/money";
 import type { Draw, PoolEntry, Standings } from "../lib/types";
-import { useLive, useServerNow } from "../live";
+import { useLive, useServerNow, useStandings } from "../live";
 import { prizeLabel } from "./DrawOverlay";
 import { Meter } from "./Meters";
 import { Wheel } from "./Wheel";
@@ -28,48 +27,17 @@ const TEASER: PoolEntry[] = Array.from({ length: 8 }, (_, i) => ({ user_id: `tea
  * how to get onto the wheel. Nothing here draws or decides anything; the live draw is DrawOverlay.
  */
 export function RewardsPage({ cid, isMember, frozen }: { cid: string; isMember: boolean; frozen: boolean }) {
-  const { live, draws, version, replay } = useLive();
+  const { live, draws, replay } = useLive();
   const now = useServerNow(1000);
-  const [data, setData] = useState<Standings | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    api.standings(cid).then(
-      (s) => alive && (setData(s), setError(null)),
-      (e) => alive && setError(errorText(e)),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [cid, version]);
-
-  const holders = useMemo(
-    () => (data?.rows ?? []).filter((r) => r.tickets > 0).map((r) => ({ user_id: r.user_id, name: r.display_name, tickets: r.tickets })),
-    [data],
-  );
-  const totalTickets = holders.reduce((s, h) => s + h.tickets, 0);
+  const { data, error } = useStandings(cid);
+  const totalTickets = useWheelHolders(data).reduce((s, h) => s + h.tickets, 0);
   const closed = frozen || !!live?.frozen_at;
   const me = data?.me ?? null;
   const unlocked = data?.progress.bonus_unlocked ?? live?.bonus_unlocked ?? false;
 
   return (
     <div className="stack rewards">
-      <section className="rewards-hero">
-        <p className="rewards-kicker">ลุ้นเงินรางวัลรวม</p>
-        <p className="rewards-total">{baht(PRIZE_TOTAL)}</p>
-        <p className="rewards-sub">3 รางวัล · หมุนวงล้อสดต่อหน้าทุกคน</p>
-        <div className="rewards-wheel">
-          <Wheel pool={holders.length ? holders : TEASER} rotation={0} restRotation={0} winnerId="" revealed={false} idle />
-        </div>
-        <p className="rewards-sub">
-          {holders.length
-            ? `ตอนนี้มี ${holders.length} คนบนวงล้อ · ตั๋วรวม ${totalTickets} ใบ`
-            : data
-              ? "ยังไม่มีใครได้ตั๋ว ชื่อแรกบนวงล้ออาจเป็นของคุณ!"
-              : (error ?? "กำลังโหลด…")}
-        </p>
-        <p className="rewards-note">ตัวอย่างวงล้อ · ตั๋วยิ่งมาก ช่องของคุณยิ่งกว้าง</p>
-      </section>
+      <RewardsHero data={data} error={error} />
 
       {isMember && me && (
         <section className="card my-chance">
@@ -137,6 +105,44 @@ export function RewardsPage({ cid, isMember, frozen }: { cid: string; isMember: 
         </ol>
       </section>
     </div>
+  );
+}
+
+/** Everyone who holds at least one ticket, in the shape the wheel draws. */
+function useWheelHolders(data: Standings | null): PoolEntry[] {
+  return useMemo(
+    () => (data?.rows ?? []).filter((r) => r.tickets > 0).map((r) => ({ user_id: r.user_id, name: r.display_name, tickets: r.tickets })),
+    [data],
+  );
+}
+
+/** The idle, slowly turning wheel with the prize total. `children` render under the caption. */
+export function RewardsHero({ data, error, className = "", children }: {
+  data: Standings | null;
+  error: string | null;
+  className?: string;
+  children?: ReactNode;
+}) {
+  const holders = useWheelHolders(data);
+  const totalTickets = holders.reduce((s, h) => s + h.tickets, 0);
+  return (
+    <section className={`rewards-hero ${className}`}>
+      <p className="rewards-kicker">ลุ้นเงินรางวัลรวม</p>
+      <p className="rewards-total">{baht(PRIZE_TOTAL)}</p>
+      <p className="rewards-sub">3 รางวัล · หมุนวงล้อสดต่อหน้าทุกคน</p>
+      <div className="rewards-wheel">
+        <Wheel pool={holders.length ? holders : TEASER} rotation={0} restRotation={0} winnerId="" revealed={false} idle />
+      </div>
+      <p className="rewards-sub">
+        {holders.length
+          ? `ตอนนี้มี ${holders.length} คนบนวงล้อ · ตั๋วรวม ${totalTickets} ใบ`
+          : data
+            ? "ยังไม่มีใครได้ตั๋ว ชื่อแรกบนวงล้ออาจเป็นของคุณ!"
+            : (error ?? "กำลังโหลด…")}
+      </p>
+      <p className="rewards-note">ตัวอย่างวงล้อ · ตั๋วยิ่งมาก ช่องของคุณยิ่งกว้าง</p>
+      {children}
+    </section>
   );
 }
 
