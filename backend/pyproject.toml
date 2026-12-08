@@ -27,6 +27,3 @@ entrypoint = "vercel_app:app"  # app/main.py has only the build() factory; verce
 testpaths = ["tests"]
 addopts = "-ra"
 pythonpath = ["."]
-
-[tool.vercel]
-entrypoint = "app.vercel_app:app"

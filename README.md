@@ -144,7 +144,7 @@ Two Vercel projects, both connected to this repository (pushes to `main` deploy 
 
 - **`sale-and-reward-management-api`** (FastAPI):
   - root directory `backend`, framework FastAPI, function region `sin1` (same region as Supabase)
-  - entry point [backend/app/vercel_app.py](backend/app/vercel_app.py), set in `[tool.vercel]` in `backend/pyproject.toml`; Python 3.13 from `backend/.python-version`
+  - entry point [backend/vercel_app.py](backend/vercel_app.py), set in `[tool.vercel]` in `backend/pyproject.toml`; Python 3.13 from `backend/.python-version`
   - env `DATABASE_URL` (Sensitive), `SUPABASE_URL`, `SUPABASE_JWT_SECRET` (usually unset), `CORS_ORIGINS` = the web URL, `DB_POOL_MAX=3`
   - Vercel runs many short-lived instances, so use the Supabase **transaction pooler** (port `6543`) in `DATABASE_URL`
     and keep `DB_POOL_MAX` small. Prepared statements are already disabled, so the transaction pooler works.
