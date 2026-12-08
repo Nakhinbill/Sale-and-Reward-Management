@@ -3,10 +3,10 @@
 // the button response and the poll can never show the same draw twice.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, api } from "./lib/api";
+import { ApiError, api, errorText } from "./lib/api";
 import { parseTs, sampleClock, serverNow } from "./lib/clock";
 import { POLL_MS } from "./lib/config";
-import type { Draw, Live } from "./lib/types";
+import type { Draw, Live, Standings } from "./lib/types";
 
 type LiveValue = {
   live: Live | null;
@@ -107,6 +107,24 @@ export function useLive(): LiveValue {
   const v = useContext(Ctx);
   if (!v) throw new Error("useLive outside LiveProvider");
   return v;
+}
+
+/** Campaign standings, refetched whenever the live version changes. Keeps the last good copy on errors. */
+export function useStandings(cid: string): { data: Standings | null; error: string | null } {
+  const { version } = useLive();
+  const [data, setData] = useState<Standings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.standings(cid).then(
+      (s) => alive && (setData(s), setError(null)),
+      (e) => alive && setError(errorText(e)),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [cid, version]);
+  return { data, error };
 }
 
 /** Re-render periodically with the current estimated server time. */
