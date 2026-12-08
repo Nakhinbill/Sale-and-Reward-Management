@@ -17,7 +17,14 @@ export type Me = {
   campaigns: Campaign[];
 };
 
-export type Receipt = { campaign_id: string; request_id: string; amount: string; recorded_at: string };
+export type Receipt = {
+  campaign_id: string;
+  request_id: string;
+  amount: string;
+  recorded_at: string;
+  /** Set when an organizer changed the amount. */
+  edited_at?: string | null;
+};
 
 export type StandingRow = {
   user_id: string;
@@ -27,7 +34,7 @@ export type StandingRow = {
   tickets: number;
   rank: number;
   is_me: boolean;
-  /** Taken out of the wheel by the organizer: still listed, but not drawn and not in the team total. */
+  /** Always false: people taken out of the wheel (ไม่ร่วมลุ้น) are left off the leaderboard. */
   excluded: boolean;
 };
 
@@ -42,7 +49,8 @@ export type Standings = {
   me: null | {
     total: string;
     tickets: number;
-    rank: number;
+    /** null when taken out of the wheel: they are not on the leaderboard. */
+    rank: number | null;
     next_ticket_at: string;
     remaining_to_next: string;
     step_progress: number;
@@ -87,6 +95,8 @@ export type Live = {
   /** null: every sale counts towards goals; else only sales from this time (organizer goal reset). */
   goal_since: string | null;
   sales_count: number;
+  /** Sum of every receipt (also people out of the wheel); changes when an organizer edits an amount. */
+  sales_sum: string;
   member_count: number;
   excluded_count: number;
   rules: Rules;
@@ -117,3 +127,6 @@ export type RulesInput = {
   prizes: { name: string; baht: number; goal: string | null }[];
 };
 export type Eligible = { user_id: string; display_name: string; team: string; tickets: number };
+
+/** One person's receipts as the organizer sees them (newest first). */
+export type MemberSales = { member: Member; receipts: Receipt[] };

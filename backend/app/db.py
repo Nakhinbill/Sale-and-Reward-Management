@@ -42,6 +42,8 @@ def check_login(pool: ConnectionPool) -> dict:
                    pg_catalog.to_regprocedure('lucky_draw.join_current(uuid,text,text)') is not null as has_join,
                    pg_catalog.to_regclass('lucky_draw.prizes') is not null
                      and pg_catalog.to_regprocedure('lucky_draw.reset_goal(uuid,uuid,boolean)') is not null as has_rules,
+                   pg_catalog.to_regprocedure('lucky_draw.admin_set_sale(uuid,uuid,uuid,uuid,numeric)') is not null
+                     as has_admin_sales,
                    (select pg_catalog.array_agg(c.relname::text order by c.relname)
                     from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
                     where n.nspname = 'lucky_draw' and c.relkind in ('r', 'p') and c.relrowsecurity
@@ -75,6 +77,8 @@ def check_login(pool: ConnectionPool) -> dict:
         log.warning("lucky_draw.reset_draws is missing: run db/002_reset_draws.sql to enable draw resets")
     if not row["has_join"]:
         log.warning("lucky_draw.join_current is missing: run db/004_self_join.sql so employees can join themselves")
+    if not row["has_admin_sales"]:
+        log.warning("lucky_draw.admin_set_sale is missing: run db/007_admin_sales.sql so organizers can edit sales")
     if not row["has_exclusions"]:
         raise RuntimeError("Database check failed: table lucky_draw.excluded is missing (run db/003_draw_exclusions.sql)")
     if not row["has_rules"]:

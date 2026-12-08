@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = ROOT / "db" / "001_lucky_draw_fresh.sql"
 ADDITIONS = [ROOT / "db" / "002_reset_draws.sql", ROOT / "db" / "003_draw_exclusions.sql",
              ROOT / "db" / "004_self_join.sql", ROOT / "db" / "005_rls_and_optional_team.sql",
-             ROOT / "db" / "006_flexible_rules.sql"]  # in order
+             ROOT / "db" / "006_flexible_rules.sql", ROOT / "db" / "007_admin_sales.sql"]  # in order
 STUB = ROOT / "db" / "local" / "00_supabase_stub.sql"
 USERS_FILE = ROOT / "dev" / "fictional_users.json"
 

@@ -20,6 +20,9 @@ dev = [
 [tool.uv]
 package = false
 
+[tool.vercel]
+entrypoint = "vercel_app:app"  # app/main.py has only the build() factory; vercel_app.py calls it
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"

@@ -28,7 +28,7 @@ export function TicketCard({ me }: { me: NonNullable<Standings["me"]> }) {
           อีก <strong>{baht(me.remaining_to_next)}</strong> ได้ตั๋วใบที่ {nextNo}
           <span className="muted"> (ครบ {baht(me.next_ticket_at)})</span>
         </p>
-        {me.excluded && <p className="muted small">ผู้จัดนำคุณออกจากวงล้อ ตั๋วของคุณจึงไม่ถูกนำไปจับรางวัล</p>}
+        {me.excluded && <p className="muted small">ผู้จัดนำคุณออกจากวงล้อ ตั๋วของคุณจึงไม่ถูกนำไปจับรางวัล และไม่แสดงในอันดับยอดขาย</p>}
       </div>
       <div className="ticket-stub">
         <p className="stub-count">{me.tickets}</p>

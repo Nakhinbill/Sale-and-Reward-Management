@@ -24,8 +24,10 @@ sys.path.insert(0, str(ROOT / "dev"))
 from mock_auth import Issuer  # noqa: E402
 from pgcluster import Cluster, fictional_users, new_secret  # noqa: E402
 
+from app.accounts import AUTH_ERRORS  # noqa: E402
 from app.auth import TokenVerifier  # noqa: E402
 from app.config import Settings  # noqa: E402
+from app.errors import ApiError  # noqa: E402
 from app.main import create_app  # noqa: E402
 
 AUTH_BASE = "http://mock-auth.invalid"
@@ -63,11 +65,41 @@ def issuer():
     return Issuer(AUTH_BASE)
 
 
+class FakeAuthAdmin:
+    """Stands in for the Supabase Auth Admin API: adds the row to the stub auth.users (as Supabase would)."""
+
+    def __init__(self, cluster) -> None:
+        self.dsn = cluster.dsn()
+        self.created: dict[str, dict] = {}  # email -> {id, password, display_name}
+
+    def create_user(self, email: str, password: str, display_name: str) -> uuid.UUID:
+        if email in self.created:
+            raise ApiError(*AUTH_ERRORS["email_exists"])
+        new_id = uuid.uuid4()
+        with psycopg.connect(self.dsn, autocommit=True) as conn:
+            conn.execute("insert into auth.users(id, email) values (%s, %s)", (new_id, email))
+        self.created[email] = {"id": new_id, "password": password, "display_name": display_name}
+        return new_id
+
+
 @pytest.fixture(scope="session")
-def client(cluster, issuer):
-    settings = Settings(database_url=cluster.api_dsn, supabase_url=AUTH_BASE, supabase_jwt_secret=None, cors_origins=())
-    verifier = TokenVerifier(AUTH_BASE, key_resolver=lambda _token: issuer.public_key())
-    with TestClient(create_app(settings, verifier)) as tc:
+def accounts(cluster):
+    return FakeAuthAdmin(cluster)
+
+
+@pytest.fixture(scope="session")
+def settings(cluster):
+    return Settings(database_url=cluster.api_dsn, supabase_url=AUTH_BASE, supabase_jwt_secret=None, cors_origins=())
+
+
+@pytest.fixture(scope="session")
+def verifier(issuer):
+    return TokenVerifier(AUTH_BASE, key_resolver=lambda _token: issuer.public_key())
+
+
+@pytest.fixture(scope="session")
+def client(settings, verifier, accounts):
+    with TestClient(create_app(settings, verifier, accounts)) as tc:
         yield tc
 
 

@@ -50,7 +50,8 @@ def from_db(exc: psycopg.Error) -> ApiError:
     message = (exc.diag.message_primary or "") if exc.diag else ""
     if message in CONTRACT_ERRORS:
         return ApiError(*CONTRACT_ERRORS[message])
-    if isinstance(exc, pg.UndefinedFunction):  # db/002_reset_draws.sql or db/004_self_join.sql not applied yet
+    # A db/00x file not applied yet (e.g. db/007_admin_sales.sql: admin_set_sale, sales.edited_at, sale_changes).
+    if isinstance(exc, (pg.UndefinedFunction, pg.UndefinedColumn, pg.UndefinedTable)):
         return ApiError(503, "feature_unavailable", "ฐานข้อมูลยังไม่รองรับฟังก์ชันนี้ กรุณาติดต่อผู้ดูแลระบบ")
     if isinstance(exc, pg.ForeignKeyViolation):
         return ApiError(404, "unknown_account", "ไม่พบบัญชีผู้ใช้นี้ใน Supabase Auth หรือไม่ได้อยู่ในแคมเปญ")

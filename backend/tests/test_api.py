@@ -293,11 +293,20 @@ def test_organizer_sets_ticket_price_and_prize_goals(client, auth, users, campai
     assert s["me"]["tickets"] == 5 and s["me"]["next_ticket_at"] == "35000.00"
     assert s["progress"]["target"] == "200000.00" and s["progress"]["ratio"] == 0.45
     assert [g["position"] for g in s["progress"]["goals"]] == [0.5, 1.0]
-    # taking someone out of the wheel also takes their sales out of the team total, but not off the board
+    # taking someone out of the wheel takes their sales out of the team total and them off the leaderboard;
+    # the others are ranked among themselves
     client.put(f"/api/campaigns/{cid}/excluded/{users['emp_b']['id']}", json={"excluded": True}, headers=org)
     s = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()
     assert s["progress"]["total"] == "30000.00"
-    assert [(r["total"], r["excluded"]) for r in s["rows"]] == [("150000.00", True), ("30000.00", False)]
+    assert [(r["total"], r["rank"], r["is_me"]) for r in s["rows"]] == [("30000.00", 1, True)]
+    assert s["me"]["rank"] == 1
+    out = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_b")).json()
+    assert users["emp_b"]["id"] not in [r["user_id"] for r in out["rows"]]
+    assert out["me"]["excluded"] is True and out["me"]["rank"] is None and out["me"]["total"] == "150000.00"
+    client.put(f"/api/campaigns/{cid}/excluded/{users['emp_b']['id']}", json={"excluded": False}, headers=org)
+    s = client.get(f"/api/campaigns/{cid}/standings", headers=auth("emp_a")).json()
+    assert [(r["total"], r["rank"]) for r in s["rows"]] == [("150000.00", 1), ("30000.00", 2)]  # back on the board
+    client.put(f"/api/campaigns/{cid}/excluded/{users['emp_b']['id']}", json={"excluded": True}, headers=org)
     # a saved draw keeps its prize when the list changes afterwards
     d1 = client.post(f"/api/campaigns/{cid}/spin", json={"prize_no": 1}, headers=org).json()["draw"]
     r = client.put(path, json={**body, "prizes": [{"name": "ใหม่", "baht": 1}]}, headers=org)
@@ -379,3 +388,105 @@ def test_organizer_restarts_the_team_total_for_goals(client, auth, campaign):
     assert s["me"]["total"] == "151000.00" and s["me"]["tickets"] == 8  # personal totals untouched
     lv = client.post(path, json={"restart": False}, headers=org).json()["live"]  # undo: count everything
     assert lv["total"] == "451000.00" and lv["goal_since"] is None
+
+
+def test_organizer_sees_and_corrects_anyones_sales(client, auth, users, campaign):
+    cid = campaign({"emp_a": [], "emp_b": ["10000"]})
+    first = sale(client, auth, cid, "emp_a", "30000")
+    sale(client, auth, cid, "emp_a", "1000")
+    org, emp = auth("organizer"), auth("emp_a")
+    base = f"/api/campaigns/{cid}/members/{users['emp_a']['id']}/sales"
+    one = f"{base}/{first['request_id']}"
+    # only organizers
+    assert client.get(base, headers=emp).status_code == 403
+    assert client.put(one, json={"amount": "1"}, headers=emp).status_code == 403
+    assert client.delete(one, headers=emp).status_code == 403
+    r = client.get(base, headers=org)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["member"]["total"] == "31000.00" and body["member"]["tickets"] == 1
+    assert [x["amount"] for x in body["receipts"]] == ["1000.00", "30000.00"]  # newest first
+    assert all(x["edited_at"] is None for x in body["receipts"])
+    # change an amount
+    r = client.put(one, json={"amount": "43,000"}, headers=org)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["member"]["total"] == "44000.00" and body["member"]["tickets"] == 2
+    changed = next(x for x in body["receipts"] if x["request_id"] == first["request_id"])
+    assert changed["amount"] == "43000.00" and changed["edited_at"] is not None
+    assert body["live"]["total"] == "54000.00"
+    # the employee sees the corrected amount
+    mine = client.get(f"/api/campaigns/{cid}/sales/mine", headers=emp).json()["receipts"]
+    assert sorted(x["amount"] for x in mine) == ["1000.00", "43000.00"]
+    # add one for them (retry-safe) and delete one
+    new = f"{base}/{uuid.uuid4()}"
+    for _ in range(2):
+        assert client.put(new, json={"amount": "500"}, headers=org).json()["member"]["total"] == "44500.00"
+    for _ in range(2):
+        r = client.delete(one, headers=org)
+        assert r.status_code == 200 and r.json()["member"]["total"] == "1500.00"
+    # validation and unknown people
+    assert client.put(new, json={"amount": "0"}, headers=org).status_code == 422
+    assert client.put(new, json={"amount": "1.005"}, headers=org).status_code == 422
+    other = f"/api/campaigns/{cid}/members/{users['outsider']['id']}/sales"
+    assert client.get(other, headers=org).status_code == 404
+    assert client.put(f"{other}/{uuid.uuid4()}", json={"amount": "1"}, headers=org).status_code == 404
+
+
+# ------------------------------------------------------------------ organizer creates accounts
+def test_organizer_creates_an_account_with_an_opening_sale(client, auth, issuer, accounts, campaign):
+    cid = campaign({"emp_a": ["1000"]})
+    url = f"/api/campaigns/{cid}/accounts"
+    body = {"email": "  New.Person@Lucky.test ", "password": " pass word ", "display_name": " มานี มีนา ",
+            "team": "ทีมใหม่", "amount": "43,000"}
+    # only organizers
+    assert client.post(url, json=body, headers=auth("emp_a")).status_code == 403
+    assert "new.person@lucky.test" not in accounts.created
+    r = client.post(url, json=body, headers=auth("organizer"))
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert out["email"] == "new.person@lucky.test"
+    assert out["member"]["display_name"] == "มานี มีนา" and out["member"]["team"] == "ทีมใหม่"
+    assert out["member"]["total"] == "43000.00" and out["member"]["tickets"] == 2
+    assert [x["amount"] for x in out["receipts"]] == ["43000.00"]
+    assert out["live"]["total"] == "44000.00"
+    made = accounts.created["new.person@lucky.test"]
+    assert made["password"] == " pass word " and made["display_name"] == "มานี มีนา"  # password kept as typed
+    assert str(made["id"]) == out["member"]["user_id"]
+    # the new person signs in and lands in the campaign with the sale already counted
+    token = {"Authorization": f"Bearer {issuer.token(str(made['id']), 'new.person@lucky.test')}"}
+    me = client.get("/api/me", headers=token).json()
+    assert [c["id"] for c in me["campaigns"]] == [cid] and me["campaigns"][0]["is_member"]
+    assert client.get(f"/api/campaigns/{cid}/standings", headers=token).json()["me"]["tickets"] == 2
+    # same e-mail again: refused, nothing changes
+    r = client.post(url, json={**body, "amount": None}, headers=auth("organizer"))
+    assert r.status_code == 409 and r.json()["code"] == "email_exists"
+
+
+def test_create_account_without_sale_and_validation(client, auth, campaign):
+    cid = campaign()
+    url = f"/api/campaigns/{cid}/accounts"
+    org = auth("organizer")
+    ok = {"email": "plain@lucky.test", "password": "secret1", "display_name": "ไม่มียอด"}
+    for bad in ({**ok, "email": "not-an-email"}, {**ok, "password": "12345"}, {**ok, "display_name": "   "},
+                {**ok, "amount": "0"}, {**ok, "amount": "1.005"}, {**ok, "actor": "x"}):
+        r = client.post(url, json=bad, headers=org)
+        assert r.status_code == 422, (bad, r.text)
+    r = client.post(url, json=ok, headers=org)
+    assert r.status_code == 201, r.text
+    assert r.json()["member"]["total"] == "0.00" and r.json()["receipts"] == []
+    assert client.post(f"/api/campaigns/{uuid.uuid4()}/accounts", json={**ok, "email": "x@lucky.test"},
+                       headers=org).status_code == 404
+
+
+def test_create_account_needs_the_secret_key(settings, verifier, auth, campaign):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    cid = campaign()
+    with TestClient(create_app(settings, verifier)) as plain:
+        r = plain.post(f"/api/campaigns/{cid}/accounts",
+                       json={"email": "nokey@lucky.test", "password": "secret1", "display_name": "ก"},
+                       headers=auth("organizer"))
+    assert r.status_code == 409 and r.json()["code"] == "accounts_disabled"

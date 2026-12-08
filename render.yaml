@@ -18,6 +18,8 @@ services:
         sync: false
       - key: SUPABASE_JWT_SECRET # only for legacy HS256 projects; otherwise leave empty
         sync: false
+      - key: SUPABASE_SECRET_KEY # sb_secret_... (server only): organizers create accounts in the app
+        sync: false
       - key: CORS_ORIGINS # e.g. https://lucky-draw-web.onrender.com
         sync: false
 

@@ -15,7 +15,9 @@ table with a read-only policy for the backend role (Supabase may enable RLS on n
 would otherwise hide every row from the API) and makes the team optional.
 [db/006_flexible_rules.sql](db/006_flexible_rules.sql) adds `set_rules` (organizer-editable ticket price and prize
 list with optional goals), stops spins from closing sales, and leaves people taken out of the wheel out of the
-team total. Ticket counts, ranks, goal status, winners and prize values all come from the database.
+team total. [db/007_admin_sales.sql](db/007_admin_sales.sql) adds `admin_set_sale` (organizers add, change or
+delete anyone's receipts; every change is logged in `lucky_draw.sale_changes`). Ticket counts, ranks, goal status,
+winners and prize values all come from the database.
 
 | Rule (from the SQL) | |
 |---|---|
@@ -41,6 +43,7 @@ docs/screenshots/  screenshots from the browser walkthrough
 | `DATABASE_URL` | `postgresql://lucky_draw_api.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require`. This is the dedicated login, connected through the Supabase **Session pooler**. URL-encode the password. |
 | `SUPABASE_URL` | `https://<project-ref>.supabase.co`. Tokens are verified against `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (ES256/RS256). |
 | `SUPABASE_JWT_SECRET` | Optional. Set it only if the project still uses the legacy HS256 shared secret. |
+| `SUPABASE_SECRET_KEY` | Optional, **secret**. A secret API key (`sb_secret_…`, Project Settings → API Keys) or the legacy `service_role` key. It lets organizers create employee accounts in the app (**จัดการ › + เพิ่มพนักงาน**). Without it, that button answers "not set up" and everything else works. Never put it in the frontend. |
 | `CORS_ORIGINS` | Comma-separated browser origins, for example `https://lucky-draw-web.onrender.com`. Leave empty for local dev. |
 | `DB_POOL_MAX` | Optional, default `10`. |
 
@@ -62,9 +65,10 @@ migrations. The script aborts if a `lucky_draw` schema already exists.
 
 1. **SQL Editor** (as project owner): paste and run `db/001_lucky_draw_fresh.sql` once, then
    `db/002_reset_draws.sql`, then `db/003_draw_exclusions.sql`, then `db/004_self_join.sql`, then
-   `db/005_rls_and_optional_team.sql`, then `db/006_flexible_rules.sql`. On an existing project run whichever
-   of 002–006 you haven't run yet (006 is safe to re-run, keeps saved draws and reopens sales). The API refuses
-   to start without 003 or 006, or when RLS hides a table from it (run 005).
+   `db/005_rls_and_optional_team.sql`, then `db/006_flexible_rules.sql`, then `db/007_admin_sales.sql`. On an
+   existing project run whichever of 002–007 you haven't run yet (006 and 007 are safe to re-run; 006 keeps saved
+   draws and reopens sales). The API refuses to start without 003 or 006, or when RLS hides a table from it
+   (run 005). Without 007 it starts, but editing sales answers "feature unavailable".
    004 creates the campaign (named ลุ้นโชคยอดขาย) if there is none; rename it with
    `update lucky_draw.campaigns set name='…';`. The app has no screen for creating campaigns.
 2. **Authentication → Users → Add user**: create the organizer with email + password and tick *Auto
@@ -83,10 +87,12 @@ migrations. The script aborts if a `lucky_draw` schema already exists.
    ```
    Use `lucky_draw_api` only in the FastAPI `DATABASE_URL`. The API refuses to start if its login is a
    superuser, bypasses RLS, isn't in `lucky_draw_backend`, or doesn't default to READ COMMITTED.
-4. Employees join by themselves (`POST /api/join`). Accounts without a name in their sign-up data
-   (e.g. created in the dashboard) are asked for it once after signing in. The organizer can still
-   fix a name, set an optional team, or add an account by **Auth UUID**, under
-   **จัดการ › รายชื่อพนักงานและทีม**.
+4. Organizers can create accounts themselves under **จัดการ › รายชื่อพนักงานและทีม › + เพิ่มพนักงาน**. They
+   enter an email, a password, a name, an optional team and an optional opening sale. This needs `SUPABASE_SECRET_KEY` on the API.
+   The account is confirmed at once (no email is sent) and is added to the campaign. Anyone can change their own
+   password from the **☰** menu (**เปลี่ยนรหัสผ่าน**).
+   Employees can also join by themselves (`POST /api/join`). Accounts without a name in their sign-up data
+   (e.g. created in the dashboard) are asked for it once after signing in.
 
 ## Local run
 
@@ -109,6 +115,8 @@ Fictional accounts are in [dev/fictional_users.json](dev/fictional_users.json) (
 `rehearsal-only-2026`). Organizer: `organizer@lucky.test`. Employees: `nattawut@`, `kamonchanok@`,
 `thanapon@`, `piyanuch@`, `somsak@lucky.test`. Non-member: `outsider@lucky.test`.
 `localstack.py stop` / `start` stops and restarts the cluster.
+To try **+ เพิ่มพนักงาน** locally, add `SUPABASE_SECRET_KEY=sb_secret_local_mock_not_a_real_key` to
+`.local/backend.env` (new `init` runs write it for you). The local DB also needs `db/006` and `db/007`.
 The mock Auth server is a test double: the sign-in screen shows a **MOCK AUTH (local)** badge. Never deploy it.
 Accounts created with **สร้างบัญชีใหม่** against the mock are auto-confirmed but kept in memory only (lost
 on restart). They aren't in the local `auth.users`, so they can't join a campaign.
@@ -184,5 +192,5 @@ site URL under Authentication → URL Configuration.
 - **Prize and ticket settings** (organizer, จัดการ › ตั้งค่ารางวัลและตั๋ว): first-ticket amount, amount per extra ticket, and the prize list (name, amount, optional team-total goal; add, remove, reorder; **+ เพิ่มเป้าถัดไป** adds a bonus at the next goal step, e.g. ฿200,000 → ฿400,000 → ฿600,000). Editable at any time, applies from the next spin. Prizes already drawn are read-only and keep their saved amount. API: `PUT /api/campaigns/{id}/rules` with `{"first_ticket_at": "25000", "ticket_step": "18000", "prizes": [{"name": "…", "baht": 500, "goal": "200000" | null}]}`.
 - **Reset goal** (organizer, จัดการ › เป้ายอดรวมทีม › รีเซ็ตเป้า, with a confirmation): the team total used for prize goals restarts from ฿0 and only counts sales recorded afterwards, so goal prizes not drawn yet must be reached again. Personal totals, tickets and receipts don't change. **ยกเลิกการรีเซ็ต** counts every sale again. API: `POST /api/campaigns/{id}/goal/reset` with `{"restart": true|false}`.
 - **Reset draws** (organizer, จัดการ › จับรางวัล › รีเซ็ตการจับรางวัล, with a confirmation): deletes every saved draw of the campaign. Everyone with tickets is eligible again and the next spin is prize 1. Refused while a wheel is still revealing; repeating it is harmless. API: `POST /api/campaigns/{id}/draws/reset`.
-- **Who joins the wheel** (organizer, **✕** in the eligible list or **นำออก / นำกลับ** in the roster): takes a person (e.g. a test account) out of the wheel and out of the team total used for goals, or puts them back. Their sales and receipts stay, and they stay on the leaderboard marked ไม่ร่วมลุ้น. It works at any time and applies to the next spins only (a saved draw keeps its pool). Exclusions are kept across a draw reset. API: `PUT /api/campaigns/{id}/excluded/{user_id}` with `{"excluded": true|false}`.
-- **Receipts** can't be edited or deleted (MVP).
+- **Who joins the wheel** (organizer, **✕** in the eligible list or **นำออก / นำกลับ** in the roster): takes a person (e.g. a test account) out of the wheel and out of the team total used for goals, or puts them back. They are also left off the leaderboard (the others are ranked among themselves, with no gap); their own sales page still shows their total and tickets with a note. Their sales and receipts stay, and putting them back brings them back onto the leaderboard. It works at any time and applies to the next spins only (a saved draw keeps its pool). Exclusions are kept across a draw reset. API: `PUT /api/campaigns/{id}/excluded/{user_id}` with `{"excluded": true|false}`.
+- **Sale history** (organizer, จัดการ › รายชื่อพนักงานและทีม, tap a person's total): lists that person's receipts, newest first. The organizer can change an amount, delete a receipt (with a confirmation) or add one for them. Totals, tickets and the team total follow at once; saved draws keep their pool. A changed receipt keeps its original time and is tagged แก้ไขโดยผู้จัด. Every change (old amount, new amount, organizer, time) is logged in `lucky_draw.sale_changes`. Each call is keyed by the receipt's request ID, so a retry after a lost reply never adds a sale twice. Employees still can't edit their own receipts. API: `GET /api/campaigns/{id}/members/{user_id}/sales`, `PUT …/sales/{request_id}` with `{"amount": "43000"}` (adds the receipt if that request ID is new), `DELETE …/sales/{request_id}`.
