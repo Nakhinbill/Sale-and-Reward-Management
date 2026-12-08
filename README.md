@@ -126,7 +126,25 @@ cd frontend; npm test                 # money + wheel geometry unit tests
 cd frontend; $env:WEB_URL="http://127.0.0.1:5173"; npm run e2e   # needs stack A running and Microsoft Edge
 ```
 
-## Deploy on Render
+## Deploy on Vercel
+
+Two Vercel projects, both connected to this repository (pushes to `main` deploy to production):
+
+- **`sale-and-reward-management-api`** (FastAPI):
+  - root directory `backend`, framework FastAPI, function region `sin1` (same region as Supabase)
+  - entry point [backend/app/vercel_app.py](backend/app/vercel_app.py), set in `[tool.vercel]` in `backend/pyproject.toml`; Python 3.13 from `backend/.python-version`
+  - env `DATABASE_URL` (Sensitive), `SUPABASE_URL`, `SUPABASE_JWT_SECRET` (usually unset), `CORS_ORIGINS` = the web URL, `DB_POOL_MAX=3`
+  - Vercel runs many short-lived instances, so use the Supabase **transaction pooler** (port `6543`) in `DATABASE_URL`
+    and keep `DB_POOL_MAX` small. Prepared statements are already disabled, so the transaction pooler works.
+- **`sale-and-reward-management`** (Vite):
+  - root directory `frontend`, build `npm run build`, output `dist`
+  - [frontend/vercel.json](frontend/vercel.json) rewrites every path to `/index.html` and sends `X-Frame-Options: DENY`
+  - env `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_API_BASE_URL` = the API URL
+
+Vite reads these at **build** time, so redeploy the site after changing them. In Supabase, add the web URL
+under Authentication → URL Configuration (Site URL and `<web-url>/**` in Redirect URLs).
+
+## Deploy on Render (previous host)
 
 [render.yaml](render.yaml) is a Blueprint with two services:
 
