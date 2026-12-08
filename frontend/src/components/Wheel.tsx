@@ -23,15 +23,30 @@ export function clipName(name: string, max: number): string {
   return parts.length <= max ? name : parts.slice(0, Math.max(1, max - 1)).join("") + "…";
 }
 
-type Props = { pool: PoolEntry[]; rotation: number; restRotation: number; winnerId: string; revealed: boolean };
+type Props = {
+  pool: PoolEntry[];
+  rotation: number;
+  restRotation: number;
+  winnerId: string;
+  revealed: boolean;
+  /** Showcase only: turn slowly forever (CSS animation) and light up bulbs on the rim. */
+  idle?: boolean;
+};
 
-export function Wheel({ pool, rotation, restRotation, winnerId, revealed }: Props) {
+const BULBS = 24;
+
+export function Wheel({ pool, rotation, restRotation, winnerId, revealed, idle = false }: Props) {
   const secs = sectors(pool);
   const fontSize = pool.length > 16 ? 11 : pool.length > 8 ? 13 : 16;
   return (
     <svg className="wheel" viewBox="0 0 400 400" role="img" aria-label={`วงล้อ ${pool.length} คน`}>
       <circle cx={C} cy={C} r={R + 8} className="wheel-rim" />
-      <g style={{ transform: `rotate(${rotation}deg)`, transformOrigin: `${C}px ${C}px` }}>
+      {idle &&
+        Array.from({ length: BULBS }, (_, i) => {
+          const [x, y] = point((i * 360) / BULBS, R + 4);
+          return <circle key={i} cx={x} cy={y} r={3.2} className={`wheel-bulb ${i % 2 ? "odd" : "even"}`} />;
+        })}
+      <g className={idle ? "wheel-idle" : undefined} style={{ transform: `rotate(${rotation}deg)`, transformOrigin: `${C}px ${C}px` }}>
         {secs.map((s) => {
           const sweep = s.end - s.start;
           const mid = s.start + sweep / 2;

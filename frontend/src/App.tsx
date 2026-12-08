@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { AdminPage } from "./components/AdminPage";
 import { DrawOverlay } from "./components/DrawOverlay";
 import { LeaderboardPage, ReceiptsPage, ResultsPage } from "./components/Pages";
+import { RewardsPage } from "./components/RewardsPage";
 import { SalesPage } from "./components/SalesPage";
 import { ApiError, api, errorText } from "./lib/api";
 import { AUTH_MODE_LABEL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./lib/config";
@@ -11,8 +12,8 @@ import { supabase } from "./lib/supabase";
 import type { Campaign, Me } from "./lib/types";
 import { LiveProvider, useLive } from "./live";
 
-type Route = "sales" | "board" | "receipts" | "results" | "admin";
-const ROUTES: Route[] = ["sales", "board", "receipts", "results", "admin"];
+type Route = "sales" | "rewards" | "board" | "receipts" | "results" | "admin";
+const ROUTES: Route[] = ["sales", "rewards", "board", "receipts", "results", "admin"];
 
 function useHashRoute(): [Route | null, (r: Route) => void] {
   const read = () => {
@@ -325,6 +326,7 @@ function Shell({ uid, email, profile }: { uid: string; email: string; profile: P
   const isMember = !!campaign.is_member;
   const tabs: { id: Route; label: string; icon: string }[] = [
     ...(isMember ? [{ id: "sales" as Route, label: "ยอดขาย", icon: "฿" }] : []),
+    { id: "rewards", label: "รางวัล", icon: "🎁" },
     { id: "board", label: "อันดับ", icon: "🏆" },
     ...(isMember ? [{ id: "receipts" as Route, label: "ใบเสร็จ", icon: "🧾" }] : []),
     { id: "results", label: "ผลรางวัล", icon: "🎡" },
@@ -342,6 +344,7 @@ function Shell({ uid, email, profile }: { uid: string; email: string; profile: P
         <FreezeWatcher onChange={() => void loadMe()} />
         <main className="main">
           {active === "sales" && <SalesPage key={campaign.id} uid={uid} cid={campaign.id} campaignFrozen={!!campaign.frozen_at} />}
+          {active === "rewards" && <RewardsPage cid={campaign.id} isMember={isMember} frozen={!!campaign.frozen_at} />}
           {active === "board" && <LeaderboardPage cid={campaign.id} />}
           {active === "receipts" && <ReceiptsPage cid={campaign.id} />}
           {active === "results" && <ResultsPage />}
