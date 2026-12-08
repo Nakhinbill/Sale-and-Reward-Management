@@ -31,10 +31,18 @@ CONTRACT_ERRORS: dict[str, tuple[int, str, str]] = {
     "Use at most two decimal places": (422, "too_many_decimals", "ใส่ทศนิยมได้ไม่เกิน 2 ตำแหน่ง"),
     "Invalid prize order": (409, "invalid_prize_order", "ลำดับรางวัลไม่ตรงกับข้อมูลล่าสุด กรุณาลองใหม่"),
     "Spin still running": (409, "spin_running", "วงล้อยังหมุนอยู่ รอประกาศผลก่อน"),
-    "Bonus locked": (409, "bonus_locked", "รางวัลโบนัสยังไม่ปลดล็อก"),
+    "Bonus locked": (409, "bonus_locked", "รางวัลนี้ยังไม่ปลดล็อก ยอดรวมยังไม่เกินเป้า"),
     "No eligible employees remain": (409, "no_eligible", "ไม่มีผู้มีสิทธิ์ลุ้นรางวัลเหลืออยู่"),
     # db/004_self_join.sql
     "No campaign yet": (404, "no_campaign", "ยังไม่มีแคมเปญ กรุณาติดต่อผู้จัดกิจกรรม"),
+    # db/006_flexible_rules.sql
+    "Invalid ticket price": (422, "invalid_ticket_price", "ราคาตั๋วต้องมากกว่า 0 บาท ทศนิยมไม่เกิน 2 ตำแหน่ง"),
+    "Invalid prizes": (422, "invalid_prizes", "ต้องมีรางวัลอย่างน้อย 1 รางวัล และไม่เกิน 50 รางวัล"),
+    "Cannot remove drawn prizes": (
+        409,
+        "prize_already_drawn",
+        "ลบรางวัลที่จับไปแล้วไม่ได้ รีเซ็ตการจับรางวัลก่อน หรือเพิ่มรางวัลต่อท้ายแทน",
+    ),
 }
 
 

@@ -1,20 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { parseTs, serverNow } from "../lib/clock";
 import { baht } from "../lib/money";
-import { dismissed as dismissedStore, draft as draftStore } from "../lib/storage";
+import { dismissed as dismissedStore } from "../lib/storage";
+import type { Live } from "../lib/types";
 import { finalRotation, wheelAt } from "../lib/wheel";
 import { usePrefersReducedMotion, useLive } from "../live";
 import { Wheel } from "./Wheel";
 
-const PRIZE_LABEL: Record<number, string> = { 1: "รางวัลที่ 1", 2: "รางวัลที่ 2", 3: "รางวัลโบนัส" };
-export const prizeLabel = (n: number) => PRIZE_LABEL[n] ?? `รางวัลที่ ${n}`;
+/** Name of prize `n` from the campaign's prize list (a saved draw carries its own `prize_name`). */
+export const prizeLabel = (n: number, live?: Live | null) =>
+  live?.rules.prizes.find((p) => p.prize_no === n)?.name ?? `รางวัลที่ ${n}`;
 
 /**
  * Full-screen wheel for saved draws, shown on every open page of the campaign. The newest draw this
  * account has not dismissed is shown; late arrivals join mid-spin from server time or see the saved
  * winner directly. Dismissals are stored per account + campaign + draw id.
  */
-export function DrawOverlay({ uid, cid, isMember }: { uid: string; cid: string; isMember: boolean }) {
+export function DrawOverlay({ uid, cid }: { uid: string; cid: string; isMember?: boolean }) {
   const { draws, replayId, replay } = useLive();
   const reduced = usePrefersReducedMotion();
   const [dismissed, setDismissed] = useState(() => dismissedStore.get(uid, cid));
@@ -72,7 +74,6 @@ export function DrawOverlay({ uid, cid, isMember }: { uid: string; cid: string; 
 
   if (!active || !state) return null;
   const others = draws.filter((d) => d.id !== active.id && wheelAt(d, now).revealed);
-  const pendingDraft = isMember ? draftStore.get(uid, cid) : "";
   // Reduced motion: no spinning; the wheel stays still until the saved result is shown.
   const rotation = reduced ? (revealed ? state.rotation : 0) : state.rotation;
 
@@ -89,7 +90,7 @@ export function DrawOverlay({ uid, cid, isMember }: { uid: string; cid: string; 
         <header className="overlay-head">
           <p className="overlay-kicker">จับรางวัลสด</p>
           <h2 id="draw-title">
-            {prizeLabel(active.prize_no)} <span className="prize-chip">{baht(String(active.prize_baht))}</span>
+            {active.prize_name} <span className="prize-chip">{baht(String(active.prize_baht))}</span>
           </h2>
         </header>
 
@@ -112,10 +113,7 @@ export function DrawOverlay({ uid, cid, isMember }: { uid: string; cid: string; 
           )}
         </div>
 
-        <p className="overlay-note">
-          ปิดรับยอดขายแล้วตั้งแต่เริ่มจับรางวัล
-          {pendingDraft ? ` · ตัวเลขที่คุณกรอกค้างไว้ (${pendingDraft}) ยังอยู่ในช่องกรอก แต่บันทึกเพิ่มไม่ได้แล้ว` : ""}
-        </p>
+        <p className="overlay-note">ยังบันทึกยอดขายได้ตามปกติ ยอดใหม่จะนับในการหมุนครั้งถัดไป</p>
 
         {others.length > 0 && (
           <details className="overlay-history">
@@ -123,7 +121,7 @@ export function DrawOverlay({ uid, cid, isMember }: { uid: string; cid: string; 
             <ul>
               {others.map((d) => (
                 <li key={d.id}>
-                  <span>{prizeLabel(d.prize_no)} · {baht(String(d.prize_baht))}</span>
+                  <span>{d.prize_name} · {baht(String(d.prize_baht))}</span>
                   <strong>{d.winner_name}</strong>
                 </li>
               ))}

@@ -12,14 +12,17 @@ are not in the pool) and `join_current` from [db/004_self_join.sql](db/004_self_
 themselves into the one running campaign, the most recently created one).
 [db/005_rls_and_optional_team.sql](db/005_rls_and_optional_team.sql) turns on row level security for every
 table with a read-only policy for the backend role (Supabase may enable RLS on new tables by itself, which
-would otherwise hide every row from the API) and makes the team optional. Ticket
-counts, ranks, bonus status, winners and prize values all come from the database.
+would otherwise hide every row from the API) and makes the team optional.
+[db/006_flexible_rules.sql](db/006_flexible_rules.sql) adds `set_rules` (organizer-editable ticket price and prize
+list with optional goals), stops spins from closing sales, and leaves people taken out of the wheel out of the
+team total. Ticket counts, ranks, goal status, winners and prize values all come from the database.
 
 | Rule (from the SQL) | |
 |---|---|
-| Tickets | 0 below ฿25,000; otherwise 1 + ⌊(total − 25,000) / 18,000⌋ |
-| Prizes | Prize 1 = ฿500, prize 2 = ฿300, prize 3 (bonus) = ฿500 only if all sales combined are **more than** ฿400,000 |
-| Draw | Weighted by tickets, inside `lucky_draw.spin`. A prior winner can't win again. The first successful spin freezes sales |
+| Tickets | 0 below the first-ticket amount; otherwise 1 + ⌊(total − first) / step⌋. Defaults: first ฿25,000, step ฿18,000 (organizer-editable) |
+| Prizes | An organizer-editable list, drawn top to bottom. Each prize has a name, an amount and an optional goal: it can only be drawn when the team total is **more than** the goal. Default: ฿500, ฿300, bonus ฿500 over ฿400,000 |
+| Team total | All sales, except those of people taken out of the wheel |
+| Draw | Weighted by tickets, inside `lucky_draw.spin`. A prior winner can't win again. Sales stay open: a new sale counts from the next spin. A saved draw keeps the prize name and amount it was drawn with |
 
 ```
 db/        contract SQL (+ db/local/ stub used ONLY for the isolated local database)
@@ -59,8 +62,9 @@ migrations. The script aborts if a `lucky_draw` schema already exists.
 
 1. **SQL Editor** (as project owner): paste and run `db/001_lucky_draw_fresh.sql` once, then
    `db/002_reset_draws.sql`, then `db/003_draw_exclusions.sql`, then `db/004_self_join.sql`, then
-   `db/005_rls_and_optional_team.sql`. On an existing project run whichever of 002–005 you haven't run
-   yet. The API refuses to start without 003, or when RLS hides a table from it (run 005).
+   `db/005_rls_and_optional_team.sql`, then `db/006_flexible_rules.sql`. On an existing project run whichever
+   of 002–006 you haven't run yet (006 is safe to re-run, keeps saved draws and reopens sales). The API refuses
+   to start without 003 or 006, or when RLS hides a table from it (run 005).
    004 creates the campaign (named ลุ้นโชคยอดขาย) if there is none; rename it with
    `update lucky_draw.campaigns set name='…';`. The app has no screen for creating campaigns.
 2. **Authentication → Users → Add user**: create the organizer with email + password and tick *Auto
@@ -158,7 +162,9 @@ site URL under Authentication → URL Configuration.
   - Every open page renders the saved draw (`id`, ordered `pool`, tickets, `winner_id`, `started_at`, `reveal_at`). Sectors are proportional to tickets in pool order.
   - The landing angle is derived from the draw ID, so it always lands inside the winner's sector, and the animation is computed from the database clock. Late arrivals join mid-spin or see the saved winner.
   - Dismissals are stored per account + campaign + draw ID. The organizer's button response and the poll merge by draw ID, so a draw is never shown twice.
-- **Spin button**: sends the prize number shown on screen (also on retry). Before the first spin it requires a one-line confirmation that sales close. It is disabled until the previous reveal ends, and stays disabled with a Thai explanation when nobody qualifies (campaign stays open), when everyone eligible has won, when the bonus is locked, or when all prizes are drawn.
-- **Reset draws** (organizer, จัดการ › จับรางวัล › รีเซ็ตการจับรางวัล, with a confirmation): deletes every saved draw of the campaign and reopens it, returning to the state before the first spin. Everyone with tickets is eligible again, the next spin is prize 1, and sales/roster stay open until that spin freezes them again. Refused while a wheel is still revealing; repeating it is harmless. API: `POST /api/campaigns/{id}/draws/reset`.
-- **Who joins the wheel** (organizer, in the eligible list): **✕** takes a person out of the wheel; **นำกลับเข้าวงล้อ** puts them back. It works at any time, including after sales close, and applies to the next spins only (a saved draw keeps its pool). Exclusions are kept across a draw reset. API: `PUT /api/campaigns/{id}/excluded/{user_id}` with `{"excluded": true|false}`.
+- **Spin button**: sends the prize number shown on screen (also on retry). It does not close sales. It is disabled until the previous reveal ends, and stays disabled with a Thai explanation when nobody qualifies, when everyone eligible has won, when the next prize's goal isn't passed yet (it unlocks as soon as sales pass it), or when all prizes are drawn.
+- **Prize and ticket settings** (organizer, จัดการ › ตั้งค่ารางวัลและตั๋ว): first-ticket amount, amount per extra ticket, and the prize list (name, amount, optional team-total goal; add, remove, reorder; **+ เพิ่มเป้าถัดไป** adds a bonus at the next goal step, e.g. ฿200,000 → ฿400,000 → ฿600,000). Editable at any time, applies from the next spin. Prizes already drawn are read-only and keep their saved amount. API: `PUT /api/campaigns/{id}/rules` with `{"first_ticket_at": "25000", "ticket_step": "18000", "prizes": [{"name": "…", "baht": 500, "goal": "200000" | null}]}`.
+- **Reset goal** (organizer, จัดการ › เป้ายอดรวมทีม › รีเซ็ตเป้า, with a confirmation): the team total used for prize goals restarts from ฿0 and only counts sales recorded afterwards, so goal prizes not drawn yet must be reached again. Personal totals, tickets and receipts don't change. **ยกเลิกการรีเซ็ต** counts every sale again. API: `POST /api/campaigns/{id}/goal/reset` with `{"restart": true|false}`.
+- **Reset draws** (organizer, จัดการ › จับรางวัล › รีเซ็ตการจับรางวัล, with a confirmation): deletes every saved draw of the campaign. Everyone with tickets is eligible again and the next spin is prize 1. Refused while a wheel is still revealing; repeating it is harmless. API: `POST /api/campaigns/{id}/draws/reset`.
+- **Who joins the wheel** (organizer, **✕** in the eligible list or **นำออก / นำกลับ** in the roster): takes a person (e.g. a test account) out of the wheel and out of the team total used for goals, or puts them back. Their sales and receipts stay, and they stay on the leaderboard marked ไม่ร่วมลุ้น. It works at any time and applies to the next spins only (a saved draw keeps its pool). Exclusions are kept across a draw reset. API: `PUT /api/campaigns/{id}/excluded/{user_id}` with `{"excluded": true|false}`.
 - **Receipts** can't be edited or deleted (MVP).

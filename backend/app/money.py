@@ -9,13 +9,10 @@ CENT = Decimal("0.01")
 # numeric(14,2): at most 12 integer digits.
 AMOUNT_RE = re.compile(r"^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$")
 
-# These mirror lucky_draw.standings (tickets) and the generated lucky_draw.draws.prize_baht column.
-# They are used only to *describe* the next threshold / upcoming prize; ticket counts, bonus status and
-# saved prize values are always read from the database. tests/test_contract.py checks they agree.
-FIRST_TICKET_AT = Decimal("25000")
-TICKET_STEP = Decimal("18000")
-BONUS_TARGET = Decimal("400000")
-PRIZE_BAHT = {1: 500, 2: 300, 3: 500}
+# The ticket price and prizes are per campaign (lucky_draw.campaigns.first_ticket_at / ticket_step and
+# lucky_draw.prizes, db/006_flexible_rules.sql). ticket_window only *describes* the next threshold from the
+# campaign's own values; ticket counts always come from lucky_draw.standings. tests/test_contract.py checks
+# that the two agree.
 
 
 def parse_amount(text: str) -> Decimal | None:
@@ -32,7 +29,7 @@ def money(value: Decimal | int | None) -> str:
     return format(Decimal(value or 0).quantize(CENT), "f")
 
 
-def ticket_window(tickets: int) -> tuple[Decimal, Decimal]:
+def ticket_window(tickets: int, first_at: Decimal, step: Decimal) -> tuple[Decimal, Decimal]:
     """(threshold reached for the current ticket count, threshold for the next ticket)."""
-    previous = Decimal(0) if tickets == 0 else FIRST_TICKET_AT + TICKET_STEP * (tickets - 1)
-    return previous, FIRST_TICKET_AT + TICKET_STEP * tickets
+    previous = Decimal(0) if tickets == 0 else first_at + step * (tickets - 1)
+    return previous, first_at + step * tickets

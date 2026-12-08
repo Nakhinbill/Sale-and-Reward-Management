@@ -1,23 +1,40 @@
 import { useMemo, type ReactNode } from "react";
 import { parseTs } from "../lib/clock";
 import { baht } from "../lib/money";
-import type { Draw, PoolEntry, Standings } from "../lib/types";
+import type { Draw, PoolEntry, PrizeRule, Rules, Standings } from "../lib/types";
 import { useLive, useServerNow, useStandings } from "../live";
-import { prizeLabel } from "./DrawOverlay";
 import { Meter } from "./Meters";
 import { Wheel } from "./Wheel";
 
-// Display copy only. The real values live in the database (draws.prize_baht and the standings view in
-// db/001); a saved draw's own prize_baht always wins over these.
-const PRIZES: { no: number; baht: string; icon: string }[] = [
-  { no: 1, baht: "500", icon: "🥇" },
-  { no: 2, baht: "300", icon: "🥈" },
-  { no: 3, baht: "500", icon: "🎁" },
-];
-const PRIZE_TOTAL = "1300";
-const FIRST_TICKET_AT = 25000;
-const TICKET_STEP = 18000;
-const LADDER = [1, 2, 3, 4].map((n) => ({ tickets: n, at: String(FIRST_TICKET_AT + (n - 1) * TICKET_STEP) }));
+// Prizes and the ticket price come from the campaign's rules (organizer-editable, db/006); a saved draw's
+// own prize_name / prize_baht always win over the current list.
+const MEDALS = ["🥇", "🥈", "🥉"];
+const prizeIcon = (p: PrizeRule, i: number) => (p.goal ? "🎁" : MEDALS[i] ?? "🎉");
+
+/** Whole baht string for display, from exact decimal strings ("25000.00" + 3 × "18000.00"). */
+function addBaht(a: string, b: string, times = 1): string {
+  const cents = (s: string) => {
+    const [i, f = ""] = s.split(".");
+    return BigInt(i) * 100n + BigInt((f + "00").slice(0, 2));
+  };
+  const v = cents(a) + cents(b) * BigInt(times);
+  return `${v / 100n}.${String(v % 100n).padStart(2, "0")}`;
+}
+
+function ladder(rules: Rules | undefined) {
+  if (!rules) return [];
+  return [1, 2, 3, 4].map((n) => ({ tickets: n, at: addBaht(rules.first_ticket_at, rules.ticket_step, n - 1) }));
+}
+
+/** The prize list as shown: saved draws first win over the current rules for their prize number. */
+export function shownPrizes(rules: Rules | undefined, draws: Draw[]) {
+  const n = Math.max(rules?.prizes.length ?? 0, draws.length ? draws[draws.length - 1].prize_no : 0);
+  return Array.from({ length: n }, (_, i) => {
+    const rule = rules?.prizes.find((p) => p.prize_no === i + 1);
+    const draw = draws.find((d) => d.prize_no === i + 1);
+    return { no: i + 1, rule, draw, name: draw?.prize_name ?? rule?.name ?? "", baht: draw?.prize_baht ?? rule?.baht ?? 0 };
+  });
+}
 
 // Shown when nobody has a ticket yet, so the wheel is never empty.
 const TEASER: PoolEntry[] = Array.from({ length: 8 }, (_, i) => ({ user_id: `teaser-${i}`, name: "คุณ?", tickets: 1 }));
@@ -33,7 +50,9 @@ export function RewardsPage({ cid, isMember, frozen }: { cid: string; isMember: 
   const totalTickets = useWheelHolders(data).reduce((s, h) => s + h.tickets, 0);
   const closed = frozen || !!live?.frozen_at;
   const me = data?.me ?? null;
-  const unlocked = data?.progress.bonus_unlocked ?? live?.bonus_unlocked ?? false;
+  const rules = live?.rules;
+  const prizes = shownPrizes(rules, draws);
+  const steps = ladder(rules);
 
   return (
     <div className="stack rewards">
@@ -71,26 +90,37 @@ export function RewardsPage({ cid, isMember, frozen }: { cid: string; isMember: 
       <section className="card">
         <h2 className="section-title">{draws.length ? "รางวัลทั้งหมด" : "รางวัลที่รอคุณอยู่"}</h2>
         <ul className="prize-cards">
-          {PRIZES.map((p) => (
-            <PrizeCard
-              key={p.no}
-              prize={p}
-              draw={draws.find((d) => d.prize_no === p.no)}
-              now={now}
-              locked={p.no === 3 && !unlocked}
-              ratio={data?.progress.ratio ?? 0}
-              onReplay={replay}
-            />
-          ))}
+          {prizes.map((p, i) => {
+            const goal = data?.progress.goals.find((g) => g.prize_no === p.no);
+            return (
+              <PrizeCard
+                key={p.no}
+                no={p.no}
+                name={p.name}
+                amount={p.baht}
+                icon={p.rule ? prizeIcon(p.rule, i) : "🎉"}
+                rule={p.rule}
+                draw={p.draw}
+                now={now}
+                // Share of this prize's goal reached: the bar runs to the biggest goal, at `position`.
+                ratio={goal ? Math.min(1, (data?.progress.ratio ?? 0) / goal.position) : 0}
+                onReplay={replay}
+              />
+            );
+          })}
         </ul>
         <p className="muted small rewards-fine">ผู้ที่ได้รางวัลแล้วจะไม่ถูกสุ่มซ้ำ · สุ่มแบบถ่วงน้ำหนักตามจำนวนตั๋ว</p>
       </section>
 
       <section className="card">
         <h2 className="section-title">ขึ้นวงล้อได้อย่างไร</h2>
-        <p className="muted small">ยอดขายสะสม ฿25,000 ได้ตั๋วใบแรก จากนั้นทุก ๆ ฿18,000 ได้เพิ่มอีก 1 ใบ</p>
+        {rules && (
+          <p className="muted small">
+            ยอดขายสะสม {baht(rules.first_ticket_at)} ได้ตั๋วใบแรก จากนั้นทุก ๆ {baht(rules.ticket_step)} ได้เพิ่มอีก 1 ใบ
+          </p>
+        )}
         <ol className="ladder">
-          {LADDER.map((s) => (
+          {steps.map((s) => (
             <li key={s.tickets} className={me && me.tickets >= s.tickets ? "reached" : ""}>
               <span className="ladder-at">{baht(s.at)}</span>
               <span className="ladder-tickets">{"🎟️".repeat(s.tickets)}</span>
@@ -98,7 +128,7 @@ export function RewardsPage({ cid, isMember, frozen }: { cid: string; isMember: 
             </li>
           ))}
           <li className="ladder-more">
-            <span className="ladder-at">+{baht(String(TICKET_STEP))}</span>
+            <span className="ladder-at">+{baht(rules?.ticket_step ?? "0")}</span>
             <span className="ladder-tickets">…</span>
             <span className="ladder-count">+1 ใบ</span>
           </li>
@@ -111,7 +141,10 @@ export function RewardsPage({ cid, isMember, frozen }: { cid: string; isMember: 
 /** Everyone who holds at least one ticket, in the shape the wheel draws. */
 function useWheelHolders(data: Standings | null): PoolEntry[] {
   return useMemo(
-    () => (data?.rows ?? []).filter((r) => r.tickets > 0).map((r) => ({ user_id: r.user_id, name: r.display_name, tickets: r.tickets })),
+    () =>
+      (data?.rows ?? [])
+        .filter((r) => r.tickets > 0 && !r.excluded)
+        .map((r) => ({ user_id: r.user_id, name: r.display_name, tickets: r.tickets })),
     [data],
   );
 }
@@ -123,13 +156,16 @@ export function RewardsHero({ data, error, className = "", children }: {
   className?: string;
   children?: ReactNode;
 }) {
+  const { live, draws } = useLive();
   const holders = useWheelHolders(data);
   const totalTickets = holders.reduce((s, h) => s + h.tickets, 0);
+  const prizes = shownPrizes(live?.rules, draws);
+  const prizeTotal = prizes.reduce((s, p) => s + p.baht, 0);
   return (
     <section className={`rewards-hero ${className}`}>
       <p className="rewards-kicker">ลุ้นเงินรางวัลรวม</p>
-      <p className="rewards-total">{baht(PRIZE_TOTAL)}</p>
-      <p className="rewards-sub">3 รางวัล · หมุนวงล้อสดต่อหน้าทุกคน</p>
+      <p className="rewards-total">{live ? baht(String(prizeTotal)) : "…"}</p>
+      <p className="rewards-sub">{prizes.length} รางวัล · หมุนวงล้อสดต่อหน้าทุกคน</p>
       <div className="rewards-wheel">
         <Wheel pool={holders.length ? holders : TEASER} rotation={0} restRotation={0} winnerId="" revealed={false} idle />
       </div>
@@ -147,24 +183,27 @@ export function RewardsHero({ data, error, className = "", children }: {
 }
 
 type PrizeProps = {
-  prize: (typeof PRIZES)[number];
+  no: number;
+  name: string;
+  amount: number;
+  icon: string;
+  rule: PrizeRule | undefined;
   draw: Draw | undefined;
   now: number;
-  locked: boolean;
   ratio: number;
   onReplay: (id: string) => void;
 };
 
-function PrizeCard({ prize, draw, now, locked, ratio, onReplay }: PrizeProps) {
+function PrizeCard({ no, name, amount, icon, rule, draw, now, ratio, onReplay }: PrizeProps) {
   const revealed = draw ? now >= parseTs(draw.reveal_at) : false;
-  const amount = baht(draw ? String(draw.prize_baht) : prize.baht);
+  const locked = !!rule && !rule.unlocked;
   const state = draw ? (revealed ? "won" : "spinning") : locked ? "locked" : "open";
   return (
-    <li className={`prize-card prize-${prize.no} is-${state}`}>
-      <span className="prize-icon" aria-hidden="true">{state === "locked" ? "🔒" : prize.icon}</span>
+    <li className={`prize-card prize-${no} is-${state}`}>
+      <span className="prize-icon" aria-hidden="true">{state === "locked" ? "🔒" : icon}</span>
       <div className="prize-body">
-        <p className="prize-name">{prizeLabel(prize.no)}</p>
-        <p className="prize-amount">{amount}</p>
+        <p className="prize-name">{name}</p>
+        <p className="prize-amount">{baht(String(amount))}</p>
         {state === "won" && draw && (
           <p className="prize-state">
             ผู้โชคดี <strong>{draw.winner_name}</strong>{" "}
@@ -172,11 +211,11 @@ function PrizeCard({ prize, draw, now, locked, ratio, onReplay }: PrizeProps) {
           </p>
         )}
         {state === "spinning" && <p className="prize-state">กำลังหมุน…</p>}
-        {state === "open" && <p className="prize-state">{prize.no === 3 ? "ปลดล็อกแล้ว! รอจับรางวัล" : "รอจับรางวัล"}</p>}
-        {state === "locked" && (
+        {state === "open" && <p className="prize-state">{rule?.goal ? "ปลดล็อกแล้ว! รอจับรางวัล" : "รอจับรางวัล"}</p>}
+        {state === "locked" && rule?.goal && (
           <>
-            <p className="prize-state">ปลดล็อกเมื่อยอดรวมทุกคนเกิน ฿400,000</p>
-            <Meter value={Math.min(ratio, 0.995)} tone="gold" label="ความคืบหน้ารางวัลโบนัส" />
+            <p className="prize-state">ปลดล็อกเมื่อยอดรวมทุกคนเกิน {baht(rule.goal)}</p>
+            <Meter value={Math.min(ratio, 0.995)} tone="gold" label={`ความคืบหน้า${name}`} />
           </>
         )}
       </div>

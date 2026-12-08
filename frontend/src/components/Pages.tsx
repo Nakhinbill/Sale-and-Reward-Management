@@ -4,7 +4,6 @@ import { parseTs } from "../lib/clock";
 import { baht } from "../lib/money";
 import type { Receipt, StandingRow } from "../lib/types";
 import { useLive, useServerNow, useStandings } from "../live";
-import { prizeLabel } from "./DrawOverlay";
 import { BonusCard } from "./Meters";
 import { fmtTime } from "./SalesPage";
 
@@ -57,13 +56,14 @@ export function LeaderboardTable({ rows, limit }: { rows: StandingRow[]; limit?:
 
 function BoardRow({ r }: { r: StandingRow }) {
   return (
-    <tr className={`${r.rank <= 2 ? `top top-${r.rank}` : ""} ${r.is_me ? "is-me" : ""}`}>
+    <tr className={`${r.rank <= 2 ? `top top-${r.rank}` : ""} ${r.is_me ? "is-me" : ""} ${r.excluded ? "is-out" : ""}`}>
       <td>
         <span className="rank" aria-label={`อันดับ ${r.rank}`}>{r.rank}</span>
       </td>
       <td className="who">
         <span className="who-name">{r.display_name}</span>
         {r.is_me && <span className="me-tag">คุณ</span>}
+        {r.excluded && <span className="out-tag" title="ไม่อยู่ในวงล้อ และไม่นับรวมในยอดรวมทีม">ไม่ร่วมลุ้น</span>}
         {r.team && <span className="who-team">{r.team}</span>}
       </td>
       <td className="num">{baht(r.total)}</td>
@@ -114,13 +114,13 @@ export function ReceiptsPage({ cid }: { cid: string }) {
 
 /** Result history, so people who missed a live draw can still see every saved winner. */
 export function ResultsPage() {
-  const { draws, live, replay } = useLive();
+  const { draws, replay } = useLive();
   const now = useServerNow(1000);
   return (
     <section className="card">
       <h2 className="section-title">ผลการจับรางวัล</h2>
       {draws.length === 0 ? (
-        <p className="muted">ยังไม่มีการจับรางวัล{live?.frozen_at ? "" : " · แคมเปญยังเปิดรับยอดขาย"}</p>
+        <p className="muted">ยังไม่มีการจับรางวัล · แคมเปญยังเปิดรับยอดขาย</p>
       ) : (
         <ol className="results">
           {draws.map((d) => {
@@ -128,7 +128,7 @@ export function ResultsPage() {
             return (
               <li key={d.id}>
                 <div className="result-prize">
-                  <span>{prizeLabel(d.prize_no)}</span>
+                  <span>{d.prize_name}</span>
                   <strong>{baht(String(d.prize_baht))}</strong>
                 </div>
                 <div className="result-winner">

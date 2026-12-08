@@ -10,7 +10,9 @@ from decimal import Decimal
 import psycopg
 import pytest
 
-from app.money import PRIZE_BAHT, ticket_window
+from app.money import ticket_window
+
+DEFAULT_PRIZES = [500, 300, 500]  # db/006 default prize list (bonus over ฿400,000)
 
 
 def raises_db(message: str):
@@ -32,7 +34,7 @@ def test_24999_99_has_no_ticket(db):
 
 @pytest.mark.parametrize("tickets", [0, 1, 2, 5])
 def test_backend_threshold_mirror_matches_view(db, tickets):
-    _, upcoming = ticket_window(tickets)
+    _, upcoming = ticket_window(tickets, Decimal("25000"), Decimal("18000"))
     cid = db.campaign({"emp_a": [str(upcoming - Decimal("0.01"))]})
     assert db.standing(cid, "emp_a")["tickets"] == tickets
     db.sale(cid, "emp_a", "0.01")
@@ -89,15 +91,18 @@ def test_non_member_cannot_record_sale(db):
         db.sale(cid, "outsider", "100")
 
 
-def test_retry_after_freezing_returns_receipt_but_new_sale_is_rejected(db):
-    cid = db.campaign({"emp_a": []})
+def test_sales_stay_open_after_spin_and_count_on_the_next_spin(db, users):
+    cid = db.campaign({"emp_a": [], "emp_b": ["10000"], "emp_c": ["25000"]})
     req = uuid.uuid4()
     saved = db.sale(cid, "emp_a", "30000", req)
-    db.spin(cid, 1)
-    assert db.frozen_at(cid) is not None
+    d1 = db.spin(cid, 1)
+    assert db.frozen_at(cid) is None
     assert db.sale(cid, "emp_a", "30000", req) == saved  # ambiguous-response retry still resolves
-    with raises_db("Sales are closed"):
-        db.sale(cid, "emp_a", "100")
+    db.sale(cid, "emp_b", "15000")  # recorded while the wheel is spinning
+    assert users["emp_b"]["id"] not in {p["user_id"] for p in d1["pool"]}  # the saved pool doesn't change
+    time.sleep(5.2)
+    d2 = db.spin(cid, 2)
+    assert {p["user_id"]: p["tickets"] for p in d2["pool"]}.get(users["emp_b"]["id"]) == 1
 
 
 # ------------------------------------------------------------------ spin
@@ -133,7 +138,11 @@ def test_prize_order_reveal_wait_bonus_and_no_repeat_winners(db):
     d3 = db.spin(cid, 3)
     winners = {d1["winner_id"], d2["winner_id"], d3["winner_id"]}
     assert len(winners) == 3
-    assert [d1["prize_baht"], d2["prize_baht"], d3["prize_baht"]] == [PRIZE_BAHT[1], PRIZE_BAHT[2], PRIZE_BAHT[3]]
+    assert [d1["prize_baht"], d2["prize_baht"], d3["prize_baht"]] == DEFAULT_PRIZES
+    assert [d1["prize_name"], d2["prize_name"], d3["prize_name"]] == ["รางวัลที่ 1", "รางวัลที่ 2", "รางวัลโบนัส"]
+    time.sleep(5.2)
+    with raises_db("Invalid prize order"):  # the default list has three prizes
+        db.spin(cid, 4)
     # the winner stays in that spin's pool, pool is ordered by user_id and shrinks for later prizes
     for d in (d1, d2, d3):
         ids = [p["user_id"] for p in d["pool"]]
@@ -216,14 +225,16 @@ def test_concurrent_sale_and_first_spin(db, cluster, users, first):
     holder.close()
     [t.join(15) for t in threads]
 
+    # Sales stay open (db/006): the sale is always saved; it is in the pool only if it was saved first.
+    assert "sale_error" not in outcome
     pool = {p["user_id"]: p["tickets"] for p in outcome["draw"]["pool"]}
+    assert db.standing(cid, "emp_b")["total"] == Decimal("25000")
     if first == "sale":
-        assert outcome["sale"]["recorded_at"] < db.frozen_at(cid)
+        assert outcome["sale"]["recorded_at"] < outcome["draw"]["started_at"]
         assert pool == {users["emp_a"]["id"]: 1, users["emp_b"]["id"]: 1}  # the sale counted
     else:
-        assert outcome["sale_error"] == "Sales are closed"
-        assert pool == {users["emp_a"]["id"]: 1}
-        assert db.standing(cid, "emp_b")["total"] == Decimal("20000")
+        assert outcome["sale"]["recorded_at"] > outcome["draw"]["started_at"]
+        assert pool == {users["emp_a"]["id"]: 1}  # counts from the next spin
 
 
 def test_concurrent_sale_and_spin_race_is_consistent(db, users):
@@ -247,10 +258,11 @@ def test_concurrent_sale_and_spin_race_is_consistent(db, users):
         [t.start() for t in ts]
         [t.join() for t in ts]
         pool = {p["user_id"]: p["tickets"] for p in out["draw"]["pool"]}
-        if "sale" in out:
-            assert out["sale"]["recorded_at"] < db.frozen_at(cid) and pool.get(users["emp_b"]["id"]) == 1
+        assert "err" not in out
+        if out["sale"]["recorded_at"] < out["draw"]["started_at"]:
+            assert pool.get(users["emp_b"]["id"]) == 1
         else:
-            assert out["err"] == "Sales are closed" and users["emp_b"]["id"] not in pool
+            assert users["emp_b"]["id"] not in pool
 
 
 def test_selection_is_proportional_to_tickets(db, users):
@@ -288,6 +300,7 @@ def test_employee_actor_cannot_use_organizer_functions(db, users):
         ("select lucky_draw.new_campaign(%s,'x')", (emp,)),
         ("select lucky_draw.set_member(%s,%s,%s,'x','y')", (emp, cid, emp)),
         ("select * from lucky_draw.spin(%s,%s,1)", (emp, cid)),
+        ("select lucky_draw.set_rules(%s,%s,1,1,'[{\"name\":\"x\",\"baht\":1}]')", (emp, cid)),
     ]:
         with raises_db("Organizer required"):
             db.one(q, p)
@@ -300,10 +313,12 @@ def test_browser_roles_have_no_access(cluster):
                 """select has_schema_privilege(%(r)s,'lucky_draw','usage') as schema_usage,
                           has_function_privilege(%(r)s,'lucky_draw.record_sale(uuid,uuid,uuid,numeric)','execute') as sale,
                           has_function_privilege(%(r)s,'lucky_draw.spin(uuid,uuid,integer)','execute') as spin,
-                          has_function_privilege(%(r)s,'lucky_draw.join_current(uuid,text,text)','execute') as joins""",
+                          has_function_privilege(%(r)s,'lucky_draw.join_current(uuid,text,text)','execute') as joins,
+                          has_function_privilege(%(r)s,'lucky_draw.set_rules(uuid,uuid,numeric,numeric,jsonb)','execute') as rules,
+                          has_table_privilege(%(r)s,'lucky_draw.prizes','select') as prizes""",
                 {"r": role},
             ).fetchone()
-            assert r == (False, False, False, False), role
+            assert r == (False,) * 6, role
 
 
 # ------------------------------------------------------------------ reset_draws (db/002_reset_draws.sql)
@@ -320,7 +335,7 @@ def test_reset_draws_reopens_campaign_and_restarts_at_prize_1(db):
     db.sale(cid, "emp_a", "100")  # sales are open again
     again = db.spin(cid, 1)  # prize order restarts and the previous winner is eligible again
     assert again["id"] != first["id"] and len(again["pool"]) == 2
-    assert db.frozen_at(cid) is not None
+    assert db.frozen_at(cid) is None  # spinning no longer closes sales (db/006)
 
 
 def test_reset_draws_requires_organizer_and_campaign(db, users):
@@ -428,3 +443,113 @@ def test_join_without_team(db, users):
     assert db.one("select lucky_draw.join_current(%s,'ไม่มีทีม','') as id", (emp,))["id"] == cid
     row = db.one("select team from lucky_draw.members where campaign_id=%s and user_id=%s", (cid, emp))
     assert row["team"] == ""
+
+
+# ------------------------------------------------------------------ organizer rules (db/006_flexible_rules.sql)
+def set_rules(db, cid, first="25000", step="18000", prizes=None, actor=None):
+    from psycopg.types.json import Jsonb
+
+    prizes = prizes if prizes is not None else [{"name": "รางวัลที่ 1", "baht": 500}]
+    db.one("select lucky_draw.set_rules(%s,%s,%s::numeric,%s::numeric,%s)",
+           (actor or db.org, cid, Decimal(first), Decimal(step), Jsonb(prizes)))
+
+
+def test_new_campaign_starts_with_the_default_rules(db):
+    cid = db.campaign()
+    camp = db.one("select first_ticket_at, ticket_step from lucky_draw.campaigns where id=%s", (cid,))
+    assert (camp["first_ticket_at"], camp["ticket_step"]) == (Decimal("25000"), Decimal("18000"))
+    with db.connect() as conn:
+        rows = conn.execute("select prize_no, name, baht, goal from lucky_draw.prizes where campaign_id=%s order by 1",
+                            (cid,)).fetchall()
+    assert [(r["prize_no"], r["baht"], r["goal"]) for r in rows] == [(1, 500, None), (2, 300, None), (3, 500, Decimal("400000"))]
+
+
+def test_ticket_price_change_applies_to_tickets(db):
+    cid = db.campaign({"emp_a": ["30000"]})
+    assert db.standing(cid, "emp_a")["tickets"] == 1
+    set_rules(db, cid, first="10000", step="5000")
+    assert db.standing(cid, "emp_a")["tickets"] == 5  # 10k, 15k, 20k, 25k, 30k
+    _, upcoming = ticket_window(5, Decimal("10000"), Decimal("5000"))
+    assert upcoming == Decimal("35000")
+
+
+def test_goals_unlock_prizes_in_steps_while_sales_stay_open(db):
+    cid = db.campaign({"emp_a": ["100000"], "emp_b": ["100000"], "emp_c": ["25000"]})
+    set_rules(db, cid, prizes=[
+        {"name": "รางวัลที่ 1", "baht": 1000},
+        {"name": "โบนัส 200k", "baht": 700, "goal": "200000"},
+        {"name": "โบนัส 400k", "baht": 900, "goal": "400000"},
+    ])
+    d1 = db.spin(cid, 1)
+    assert (d1["prize_baht"], d1["prize_name"]) == (1000, "รางวัลที่ 1")
+    time.sleep(5.2)
+    d2 = db.spin(cid, 2)  # 225,000 > 200,000
+    assert d2["prize_baht"] == 700
+    time.sleep(5.2)
+    with raises_db("Bonus locked"):
+        db.spin(cid, 3)
+    db.sale(cid, "emp_c", "175000.01")  # sales are still open; total is now 400,000.01
+    assert db.progress(cid)["bonus_unlocked"] is True
+    assert db.spin(cid, 3)["prize_name"] == "โบนัส 400k"
+
+
+def test_saved_draw_keeps_its_prize_when_rules_change(db):
+    cid = db.campaign({"emp_a": ["25000"], "emp_b": ["25000"]})
+    d1 = db.spin(cid, 1)
+    set_rules(db, cid, prizes=[{"name": "ใหม่", "baht": 9999}, {"name": "สอง", "baht": 1}])
+    saved = db.one("select prize_baht, prize_name from lucky_draw.draws where id=%s", (d1["id"],))
+    assert (saved["prize_baht"], saved["prize_name"]) == (500, "รางวัลที่ 1")
+    time.sleep(5.2)
+    assert db.spin(cid, 2)["prize_baht"] == 1
+    with raises_db("Cannot remove drawn prizes"):
+        set_rules(db, cid, prizes=[{"name": "หนึ่ง", "baht": 1}])
+
+
+def test_set_rules_validation(db):
+    cid = db.campaign()
+    with raises_db("Invalid ticket price"):
+        set_rules(db, cid, first="0")
+    with raises_db("Invalid ticket price"):
+        set_rules(db, cid, step="1.005")
+    with raises_db("Invalid prizes"):
+        set_rules(db, cid, prizes=[])
+    with pytest.raises(psycopg.errors.CheckViolation):
+        set_rules(db, cid, prizes=[{"name": "x", "baht": 0}])
+    with pytest.raises(psycopg.errors.CheckViolation):
+        set_rules(db, cid, prizes=[{"name": " ", "baht": 5}])
+
+
+def test_excluded_people_do_not_count_towards_the_team_total(db):
+    cid = db.campaign({"emp_a": ["390000"], "emp_b": ["40000"]})
+    assert db.progress(cid)["total"] == Decimal("430000") and db.progress(cid)["bonus_unlocked"]
+    exclude(db, cid, "emp_b")
+    p = db.progress(cid)
+    assert p["total"] == Decimal("390000") and not p["bonus_unlocked"]
+    s = db.standing(cid, "emp_b")
+    assert s["total"] == Decimal("40000") and s["excluded"] is True  # their record stays
+    exclude(db, cid, "emp_b", False)
+    assert db.progress(cid)["total"] == Decimal("430000")
+
+
+def test_reset_goal_restarts_the_team_total_only(db, users):
+    cid = db.campaign({"emp_a": ["390000"], "emp_b": ["20000"]})
+    assert db.progress(cid)["bonus_unlocked"]
+    with raises_db("Organizer required"):
+        db.one("select lucky_draw.reset_goal(%s,%s,true)", (users["emp_a"]["uuid"], cid))
+    since = db.one("select lucky_draw.reset_goal(%s,%s,true) as t", (db.org, cid))["t"]
+    assert since is not None
+    p = db.progress(cid)
+    assert p["total"] == 0 and not p["bonus_unlocked"]
+    assert db.standing(cid, "emp_a")["tickets"] == 21  # tickets still use every sale
+    db.sale(cid, "emp_b", "400000.01")
+    assert db.progress(cid)["total"] == Decimal("400000.01") and db.progress(cid)["bonus_unlocked"]
+    assert db.one("select lucky_draw.reset_goal(%s,%s,false) as t", (db.org, cid))["t"] is None
+    assert db.progress(cid)["total"] == Decimal("810000.01")
+
+
+def test_browser_roles_cannot_reset_goal(cluster):
+    with psycopg.connect(cluster.dsn(), autocommit=True) as conn:
+        for role in ("anon", "authenticated", "public"):
+            r = conn.execute("select has_function_privilege(%(r)s,'lucky_draw.reset_goal(uuid,uuid,boolean)','execute')",
+                             {"r": role}).fetchone()
+            assert r == (False,), role
