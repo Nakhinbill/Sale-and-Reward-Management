@@ -51,7 +51,7 @@ export function LeaderboardPage({ cid }: { cid: string }) {
                   <td className="who">
                     <span className="who-name">{r.display_name}</span>
                     {r.is_me && <span className="me-tag">คุณ</span>}
-                    <span className="who-team">{r.team}</span>
+                    {r.team && <span className="who-team">{r.team}</span>}
                   </td>
                   <td className="num">{baht(r.total)}</td>
                   <td className="num">{r.tickets}</td>
@@ -129,7 +129,7 @@ export function ResultsPage() {
                   {revealed ? (
                     <>
                       <strong>{d.winner_name}</strong>
-                      <span className="muted small">{d.winner_team} · {fmtTime(d.started_at)}</span>
+                      <span className="muted small">{d.winner_team ? `${d.winner_team} · ` : ""}{fmtTime(d.started_at)}</span>
                     </>
                   ) : (
                     <span className="muted">กำลังหมุน…</span>

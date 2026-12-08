@@ -39,7 +39,16 @@ def check_login(pool: ConnectionPool) -> dict:
                    pg_catalog.current_setting('transaction_isolation') as isolation,
                    pg_catalog.to_regprocedure('lucky_draw.reset_draws(uuid,uuid)') is not null as has_reset,
                    pg_catalog.to_regclass('lucky_draw.excluded') is not null as has_exclusions,
-                   pg_catalog.to_regprocedure('lucky_draw.join_current(uuid,text,text)') is not null as has_join
+                   pg_catalog.to_regprocedure('lucky_draw.join_current(uuid,text,text)') is not null as has_join,
+                   (select pg_catalog.array_agg(c.relname::text order by c.relname)
+                    from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+                    where n.nspname = 'lucky_draw' and c.relkind in ('r', 'p') and c.relrowsecurity
+                      and not exists (select 1 from pg_catalog.pg_policy p
+                                      where p.polrelid = c.oid and p.polcmd in ('r', '*')
+                                        and (0::oid = any(p.polroles) or exists (
+                                          select 1 from pg_catalog.pg_roles b
+                                          where b.rolname = 'lucky_draw_backend' and b.oid = any(p.polroles))))
+                   ) as rls_hidden
             from pg_catalog.pg_roles r where r.rolname = current_user
             """
         ).fetchone()
@@ -52,6 +61,12 @@ def check_login(pool: ConnectionPool) -> dict:
         problems.append(f"login {row['login']!r} is a superuser/bypassrls role; use the dedicated lucky_draw_api login")
     if row["isolation"] != "read committed":
         problems.append(f"default isolation is {row['isolation']!r}, expected 'read committed'")
+    if row["rls_hidden"]:
+        # Without a read policy the API sees empty tables: employees could never find their campaign.
+        problems.append(
+            "row level security hides lucky_draw." + ", lucky_draw.".join(row["rls_hidden"])
+            + " from lucky_draw_backend (run db/005_rls_and_optional_team.sql)"
+        )
     if problems:
         raise RuntimeError("Database login check failed: " + "; ".join(problems))
     if not row["has_reset"]:

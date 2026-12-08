@@ -23,8 +23,8 @@ function Roster({ cid, frozen, myId }: { cid: string; frozen: boolean; myId: str
     };
   }, [cid, version]);
 
-  const teams = [...new Set((members ?? []).map((m) => m.team))];
-  const valid = UUID_RE.test(form.user_id.trim()) && form.display_name.trim() && form.team.trim();
+  const teams = [...new Set((members ?? []).map((m) => m.team).filter(Boolean))];
+  const valid = UUID_RE.test(form.user_id.trim()) && form.display_name.trim();
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -33,7 +33,8 @@ function Roster({ cid, frozen, myId }: { cid: string; frozen: boolean; myId: str
     setMsg(null);
     try {
       await api.setMember(cid, form.user_id.trim().toLowerCase(), form.display_name.trim(), form.team.trim());
-      setMsg({ ok: true, text: `บันทึก ${form.display_name.trim()} (${form.team.trim()}) แล้ว` });
+      const team = form.team.trim();
+      setMsg({ ok: true, text: `บันทึก ${form.display_name.trim()}${team ? ` (${team})` : ""} แล้ว` });
       setForm({ user_id: "", display_name: "", team: form.team });
       setMembers((await api.members(cid)).members);
       refresh();
@@ -68,7 +69,7 @@ function Roster({ cid, frozen, myId }: { cid: string; frozen: boolean; myId: str
                 onChange={(e) => setForm({ ...form, display_name: e.target.value })} placeholder="เช่น สมหญิง ใจดี" />
             </div>
             <div>
-              <label className="field-label" htmlFor="team">ทีม</label>
+              <label className="field-label" htmlFor="team">ทีม (ไม่บังคับ)</label>
               <input id="team" className="input" maxLength={60} list="teams" value={form.team}
                 onChange={(e) => setForm({ ...form, team: e.target.value })} placeholder="เช่น ทีมกรุงเทพฯ" />
               <datalist id="teams">{teams.map((t) => <option key={t} value={t} />)}</datalist>
@@ -87,7 +88,7 @@ function Roster({ cid, frozen, myId }: { cid: string; frozen: boolean; myId: str
             {members.map((m) => (
               <tr key={m.user_id} onClick={() => !frozen && setForm({ user_id: m.user_id, display_name: m.display_name, team: m.team })}
                 className={frozen ? "" : "clickable"} title={m.user_id}>
-                <td className="who"><span className="who-name">{m.display_name}</span><span className="who-team">{m.team}</span></td>
+                <td className="who"><span className="who-name">{m.display_name}</span>{m.team && <span className="who-team">{m.team}</span>}</td>
                 <td className="num">{baht(m.total)}</td>
                 <td className="num">{m.tickets}</td>
               </tr>
@@ -245,7 +246,7 @@ function DrawPanel({ cid }: { cid: string }) {
             <tbody>
               {eligible.eligible.map((e) => (
                 <tr key={e.user_id}>
-                  <td className="who"><span className="who-name">{e.display_name}</span><span className="who-team">{e.team}</span></td>
+                  <td className="who"><span className="who-name">{e.display_name}</span>{e.team && <span className="who-team">{e.team}</span>}</td>
                   <td className="num">{e.tickets}</td>
                   <td className="num">{total ? `${((e.tickets / total) * 100).toFixed(1)}%` : "-"}</td>
                   <td className="num">
@@ -271,7 +272,7 @@ function DrawPanel({ cid }: { cid: string }) {
           <ul className="excluded-list">
             {eligible.excluded.map((e) => (
               <li key={e.user_id}>
-                <span className="who"><span className="who-name">{e.display_name}</span><span className="who-team">{e.team} · {e.tickets} ตั๋ว</span></span>
+                <span className="who"><span className="who-name">{e.display_name}</span><span className="who-team">{e.team ? `${e.team} · ` : ""}{e.tickets} ตั๋ว</span></span>
                 <button type="button" className="btn btn-ghost btn-sm" disabled={toggling != null} onClick={() => setExcluded(e, false)}>
                   {toggling === e.user_id ? "กำลังบันทึก…" : "นำกลับเข้าวงล้อ"}
                 </button>

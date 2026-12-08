@@ -52,8 +52,8 @@ const c = (id: string) => `/api/campaigns/${encodeURIComponent(id)}`;
 
 export const api = {
   me: () => request<Me>("/api/me"),
-  join: (display_name: string, team: string) =>
-    request<{ campaign_id: string }>("/api/join", { method: "POST", body: { display_name, team } }),
+  join: (display_name: string) =>
+    request<{ campaign_id: string }>("/api/join", { method: "POST", body: { display_name } }),
   members: (cid: string) => request<{ members: Member[] }>(`${c(cid)}/members`),
   setMember: (cid: string, userId: string, display_name: string, team: string) =>
     request<unknown>(`${c(cid)}/members/${encodeURIComponent(userId)}`, { method: "PUT", body: { display_name, team } }),

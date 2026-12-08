@@ -9,7 +9,10 @@ Every write goes through its four functions (`new_campaign`, `set_member`, `reco
 `reset_draws` from the add-on [db/002_reset_draws.sql](db/002_reset_draws.sql) and `set_excluded` from
 [db/003_draw_exclusions.sql](db/003_draw_exclusions.sql) (which also replaces `spin` so excluded people
 are not in the pool) and `join_current` from [db/004_self_join.sql](db/004_self_join.sql) (employees put
-themselves into the one running campaign, the most recently created one). Ticket
+themselves into the one running campaign, the most recently created one).
+[db/005_rls_and_optional_team.sql](db/005_rls_and_optional_team.sql) turns on row level security for every
+table with a read-only policy for the backend role (Supabase may enable RLS on new tables by itself, which
+would otherwise hide every row from the API) and makes the team optional. Ticket
 counts, ranks, bonus status, winners and prize values all come from the database.
 
 | Rule (from the SQL) | |
@@ -55,13 +58,15 @@ Use a separate **test** project first. Don't run this against a project that has
 migrations. The script aborts if a `lucky_draw` schema already exists.
 
 1. **SQL Editor** (as project owner): paste and run `db/001_lucky_draw_fresh.sql` once, then
-   `db/002_reset_draws.sql`, then `db/003_draw_exclusions.sql`, then `db/004_self_join.sql`. On an
-   existing project run whichever of 002–004 you haven't run yet. The API refuses to start without 003.
+   `db/002_reset_draws.sql`, then `db/003_draw_exclusions.sql`, then `db/004_self_join.sql`, then
+   `db/005_rls_and_optional_team.sql`. On an existing project run whichever of 002–005 you haven't run
+   yet. The API refuses to start without 003, or when RLS hides a table from it (run 005).
    004 creates the campaign (named ลุ้นโชคยอดขาย) if there is none; rename it with
    `update lucky_draw.campaigns set name='…';`. The app has no screen for creating campaigns.
 2. **Authentication → Users → Add user**: create the organizer with email + password and tick *Auto
    Confirm User*. Copy the **UID**. Employees create their own account from the sign-in screen
-   (**สร้างบัญชีใหม่**) with their name and team, and join the campaign automatically on first sign-in.
+   (**สร้างบัญชีใหม่**) with their name (no team needed), and join the campaign automatically on first
+   sign-in.
    Self sign-up needs *Allow new users to sign up* to be on (Authentication → Sign In / Providers). If
    *Confirm email* is on, new users get a confirmation link first: set **Site URL** to the deployed
    frontend URL and add `<frontend-url>/**` under **Redirect URLs** (Authentication → URL Configuration),
@@ -74,9 +79,10 @@ migrations. The script aborts if a `lucky_draw` schema already exists.
    ```
    Use `lucky_draw_api` only in the FastAPI `DATABASE_URL`. The API refuses to start if its login is a
    superuser, bypasses RLS, isn't in `lucky_draw_backend`, or doesn't default to READ COMMITTED.
-4. Employees join by themselves (`POST /api/join`). Accounts without a name/team in their sign-up data
-   (e.g. created in the dashboard) are asked for them once after signing in. The organizer can still
-   fix a name or team, or add an account by **Auth UUID**, under **จัดการ › รายชื่อพนักงานและทีม**.
+4. Employees join by themselves (`POST /api/join`). Accounts without a name in their sign-up data
+   (e.g. created in the dashboard) are asked for it once after signing in. The organizer can still
+   fix a name, set an optional team, or add an account by **Auth UUID**, under
+   **จัดการ › รายชื่อพนักงานและทีม**.
 
 ## Local run
 

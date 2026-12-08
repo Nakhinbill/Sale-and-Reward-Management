@@ -392,3 +392,39 @@ def test_backend_and_browser_cannot_write_exclusions_directly(db, cluster, users
                 {"r": role},
             ).fetchone()
             assert r == (False, False), role
+
+
+# ------------------------------------------------------------------ RLS and optional team (db/005_rls_and_optional_team.sql)
+def test_backend_reads_every_table_with_rls_on(cluster, api_conn):
+    with psycopg.connect(cluster.dsn(), autocommit=True) as conn:
+        no_rls = conn.execute(
+            """select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+               where n.nspname = 'lucky_draw' and c.relkind = 'r' and not c.relrowsecurity"""
+        ).fetchall()
+    assert no_rls == []
+    assert api_conn.execute("select count(*) as n from lucky_draw.organizers").fetchone()["n"] == 1
+
+
+def test_startup_check_refuses_rls_without_a_backend_read_policy(cluster):
+    from app.db import check_login, make_pool
+
+    with psycopg.connect(cluster.dsn(), autocommit=True) as conn:
+        conn.execute("drop policy backend_reads on lucky_draw.members")
+        try:
+            pool = make_pool(cluster.api_dsn, 1)
+            pool.open(wait=True, timeout=10)
+            try:
+                with pytest.raises(RuntimeError, match=r"hides lucky_draw\.members from lucky_draw_backend"):
+                    check_login(pool)
+            finally:
+                pool.close()
+        finally:
+            conn.execute("create policy backend_reads on lucky_draw.members for select to lucky_draw_backend using (true)")
+
+
+def test_join_without_team(db, users):
+    cid = db.campaign()  # the newest campaign is the current one
+    emp = users["outsider"]["uuid"]
+    assert db.one("select lucky_draw.join_current(%s,'ไม่มีทีม','') as id", (emp,))["id"] == cid
+    row = db.one("select team from lucky_draw.members where campaign_id=%s and user_id=%s", (cid, emp))
+    assert row["team"] == ""
