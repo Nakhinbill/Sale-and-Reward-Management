@@ -23,26 +23,35 @@ describe("money", () => {
 });
 
 describe("wheel", () => {
-  it("sizes sectors by tickets in pool order", () => {
+  it("gives every ticket its own slice, dealt round-robin in pool order", () => {
     const s = sectors([
-      { user_id: "a", name: "A", tickets: 1 },
+      { user_id: "a", name: "A", tickets: 2 },
       { user_id: "b", name: "B", tickets: 3 },
     ]);
+    expect(s.map((x) => x.user_id).join("")).toBe("ababb");
     expect(s.map((x) => [x.start, x.end])).toEqual([
-      [0, 90],
-      [90, 360],
+      [0, 72],
+      [72, 144],
+      [144, 216],
+      [216, 288],
+      [288, 360],
     ]);
+    expect(new Set(s.filter((x) => x.user_id === "a").map((x) => x.color)).size).toBe(1); // one colour per person
   });
 
-  it("always lands the pointer inside the saved winner's sector", () => {
+  it("skips people without tickets", () => {
+    expect(sectors([{ user_id: "a", name: "A", tickets: 0 }])).toEqual([]);
+    expect(sectors([{ user_id: "a", name: "A", tickets: 0 }, { user_id: "b", name: "B", tickets: 2 }]).map((x) => x.user_id)).toEqual(["b", "b"]);
+  });
+
+  it("always lands the pointer inside one of the saved winner's slices", () => {
     for (let n = 1; n <= 40; n++) {
       const pool = Array.from({ length: n }, (_, i) => ({ user_id: `u${i}`, name: `N${i}`, tickets: 1 + ((i * 7) % 9) }));
       for (const w of pool) {
         const draw = { id: `draw-${n}-${w.user_id}`, pool, winner_id: w.user_id };
         const angle = pointerAngle(finalRotation(draw));
-        const sec = sectors(pool).find((s) => s.user_id === w.user_id)!;
-        expect(angle).toBeGreaterThan(sec.start);
-        expect(angle).toBeLessThan(sec.end);
+        const under = sectors(pool).find((s) => angle > s.start && angle < s.end);
+        expect(under?.user_id).toBe(w.user_id);
       }
     }
   });

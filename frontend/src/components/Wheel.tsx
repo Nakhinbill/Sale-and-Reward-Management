@@ -37,7 +37,12 @@ const BULBS = 24;
 
 export function Wheel({ pool, rotation, restRotation, winnerId, revealed, idle = false }: Props) {
   const secs = sectors(pool);
-  const fontSize = pool.length > 16 ? 11 : pool.length > 8 ? 13 : 16;
+  // Every slice is one ticket, so they all have the same width: size the labels and divider lines from it.
+  const sweepRad = secs.length ? (2 * Math.PI) / secs.length : 0;
+  const fontSize = Math.min(16, R * 0.58 * sweepRad * 0.8);
+  const showLabels = fontSize >= 8;
+  const maxChars = Math.max(3, Math.min(18, Math.floor(150 / (fontSize * 0.62))));
+  const divider = Math.min(2, Math.max(0.4, R * sweepRad * 0.12));
   return (
     <svg className="wheel" viewBox="0 0 400 400" role="img" aria-label={`วงล้อ ${pool.length} คน`}>
       <circle cx={C} cy={C} r={R + 8} className="wheel-rim" />
@@ -51,19 +56,19 @@ export function Wheel({ pool, rotation, restRotation, winnerId, revealed, idle =
           const sweep = s.end - s.start;
           const mid = s.start + sweep / 2;
           const dim = revealed && s.user_id !== winnerId;
-          const maxChars = Math.max(3, Math.min(18, Math.floor(sweep / 3.2)));
           // Labels run along the radius; flip those that would rest on the left half upside down,
           // so every name is upright when the wheel stops at the saved result.
           const restAngle = (((mid + restRotation) % 360) + 360) % 360;
           const flip = restAngle > 180 && restAngle < 360;
           return (
-            <g key={s.user_id} opacity={dim ? 0.35 : 1}>
+            <g key={`${s.user_id}-${s.ticket}`} opacity={dim ? 0.35 : 1}>
               {secs.length === 1 ? (
                 <circle cx={C} cy={C} r={R} fill={s.color} className="wheel-sector" />
               ) : (
-                <path d={arc(s.start, s.end)} fill={s.color} className="wheel-sector" />
+                // The stroke is the dividing line, also between two slices of the same person.
+                <path d={arc(s.start, s.end)} fill={s.color} className="wheel-sector" style={{ strokeWidth: divider }} />
               )}
-              {sweep >= 7 && (
+              {showLabels && (
                 <text
                   className="wheel-label"
                   transform={`rotate(${flip ? mid + 90 : mid - 90} ${C} ${C})`}
